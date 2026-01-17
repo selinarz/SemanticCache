@@ -272,7 +272,7 @@ class Dataset(Enum):
     SEM_BENCHMARK_COMBO = "vCache/SemBenchmarkCombo"
     # Example for custom dataset. The path is relative to 'benchmarks/your_datasets/'
     CUSTOM_EXAMPLE = "your_datasets/your_custom_dataset.parquet"
-    LOCAL_FILTERED_LMARENA = "/data1/wuyinjun/semantic_cache_dataset/dataset/filtered_SemBenchmarkLmArena_train.csv"
+    LOCAL_FILTERED_LMARENA = "/data1/wuyinjun/semantic_cache_dataset/dataset/filtered_SemBenchmarkLmArena_train2.csv"
 
 
 class GeneratePlotsOnly(Enum):
@@ -403,15 +403,15 @@ BASELINES_TO_RUN: List[Baseline] = [
 
 STATIC_THRESHOLDS: List[float] = [0.80]
 
-DELTAS: List[float] = [0.01, 0.015, 0.02, 0.03, 0.05, 0.07, 0.08]
+DELTAS: List[float] = [ 0.02]
 
-SPLITTER_CHECKPOINT: str | None = os.environ.get("SPLITTER_CHECKPOINT","~/checkpoints_words_bef/epoch=14-step=810.ckpt")
+SPLITTER_CHECKPOINT: str | None = os.environ.get("SPLITTER_CHECKPOINT","~/checkpoints_words_seed40/epoch=29-step=1620.ckpt")
 SPLITTER_DEVICE: str = os.environ.get("SPLITTER_DEVICE", "cuda")
 SPLITTER_CANDIDATE_SELECTION: str = os.environ.get("SPLITTER_CANDIDATE_SELECTION", "top_k")
 SPLITTER_CANDIDATE_K: int = int(os.environ.get("SPLITTER_CANDIDATE_K", "10"))
 SPLITTER_USE_CACHED_CANDIDATE_SEGMENTS: bool = (
     os.environ.get("SPLITTER_USE_CACHED_CANDIDATE_SEGMENTS", "0").strip() in {"1", "true", "True"}
-)
+)  
 
 SPLITTER_CANDIDATE_SELECTIONS = ["top_k"]
 SPLITTER_CANDIDATE_KS = [10]

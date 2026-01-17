@@ -126,6 +126,16 @@ in the benchmark folder there is file called "/vcahce/benchmarks/benchmark.py" i
 
 vcahce/benchmarks/eval_sembenchmark_verified_splitter.py (the original version,without new hnswlib) has been intergrated into vcahce/benchmarks/benchmark*.py to automatically generate various comparison graphs.So you can just run benchmark*.py on three datasets.
 
+use vcahce/benchmarks/benchmark4LM.py to run the baselines for the Arena,and benchmark4SQ.py to run SearchQueries.They are just that the configuration of files(line 258-line 414) is different from that of the benchmark.py(for SemBenchmarkclassification).
+The specific configuration is from line 258 to 414.In the configuration you can choose baselines through BASELINES_TO_RUN (I have already incorporated our method called VCacheSplitter into it and the original method is called VCacheLocal.).You can also be free to change STATIC_THRESHOLDS,DELTAS,SPLITTER_CHECKPOINT(RL model path),SPLITTER_USE_CACHED_CANDIDATE_SEGMENTS(set 1 to speed up,the same as parameters in eval_sembenchmark_verified_splitter.py),SPLITTER_CANDIDATE_SELECTIONS and SPLITTER_CANDIDATE_KS.
+
+run command like this:
+export BGE_DEVICE=cuda
+export SPLITTER_DEVICE=cuda(for faster speed)
+poetry run python benchmarks/benchmark.py 
+poetry run python benchmarks/benchmark4LM.py 
+poetry run python benchmarks/benchmark4SQ.py.
+
 ---
 
 ## Datasets
