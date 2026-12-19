@@ -1,196 +1,188 @@
-<br>
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/vCache_Logo_For_Dark_Background.png">
-    <source media="(prefers-color-scheme: light)" srcset="./docs/vCache_Logo_For_Light_Background.png">
-    <!-- Fallback -->
-    <img alt="vCache" src="./docs/vCache_Logo_For_Dark_Background.png" width="55%">
-  </picture>
-</p>
+# vCache Benchmark Runner
 
+本仓库用于运行 `benchmarks/benchmark.py`，支持本地 CSV/Parquet、Hugging Face 数据集、离线参考答案、本地大模型在线生成答案以及 OpenAI-compatible API。
 
-<h3 align="center">
-Reliable and Efficient Semantic Prompt Caching
-</h3>
-<br>
+默认运行模式为 `vcache`。
 
+## 1. 使用 Poetry 安装
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Status-Active-brightgreen" alt="vCache Status">
-  <img src="https://img.shields.io/badge/Version-1.0-blue" alt="vCache Version">
-  <img src="https://img.shields.io/badge/License-CC%20NC--ND%203.0-yellow" alt="vCache License">
-</p>
+依赖由 `pyproject.toml` 和 `poetry.lock` 管理。benchmark 所需的 PyTorch、datasets 和绘图依赖位于 `benchmarks` 依赖组中，因此必须加上 `--with benchmarks`。
 
-
-
-vCache is the first semantic prompt cache that guarantees user-defined error rate bounds. Semantic caching reduces LLM latency and cost by returning cached model responses for semantically similar prompts (not just exact matches). vCache replaces static thresholds with **online-learned, embedding-specific decision boundaries**—no manual fine-tuning required. This enables reliable cached response reuse across any embedding model or workload.
-
-> 💳
-> **Cost & Latency Optimization** <br> 
-> Reduce LLM API Costs by up to 10x. Decrease latency by up to 100x.
-
-> 💡
-> **Verified Semantic Prompt Caching** <br> 
-> Set an error rate bound—vCache enforces it while maximizing cache hits.
-
-> 🏢
-> **System Agnostic Infrastructure** <br> 
-> vCache uses OpenAI by default for both LLM inference and embedding generation, but you can configure any other inference setup.
-
-
-## Quick Install
-
-Install vCache in editable mode:
+首次安装：
 
 ```bash
-pip install -e .
+git clone <your-repository-url>
+cd vcahce
+poetry install --with benchmarks
+chmod +x run_benchmark.sh
 ```
 
-Then, set your provider key (DashScope/SiliconFlow OpenAI-compatible API):
+已经存在 Poetry 环境时，推荐按照 lock 文件同步：
 
 ```bash
-export DASHSCOPE_API_KEY="your_api_key_here"
+poetry sync --with benchmarks
 ```
 
-Finally, use vCache in your Python code:
+检查环境：
 
-```python
-from vcache import VCache, VCachePolicy, VerifiedDecisionPolicy
+```bash
+poetry env info
+poetry run python --version
+```
 
-error_rate_bound: int = 0.01
-policy: VCachePolicy = VerifiedDecisionPolicy(delta=error_rate_bound)
-vcache: VCache = VCache(policy=policy)
+`run_benchmark.sh` 会自动检测 Poetry，并使用 `poetry run python`，不需要手动激活虚拟环境。不要为 Poetry 环境传入 `--conda-env`。
 
-response: str = vcache.infer("Is the sky blue?")
-print(response)
+## 2. 数据集模式
+
+`--dataset` 支持：
+
+- 本地 CSV 文件
+- 本地 Parquet 文件
+- Hugging Face dataset ID
+
+本地文件有两种运行方式。
+
+### 2.1 离线参考答案模式
+
+数据集中已经有 prompt 和参考答案（GT/response）。此模式不调用 LLM。最小 CSV 示例：
+
+```csv
+prompt,response
+What is 2+2?,4
+Capital of France?,Paris
+```
+
+运行：
+
+```bash
+./run_benchmark.sh \
+  --dataset /data/my_dataset.csv \
+  --prompt-column prompt \
+  --response-column response \
+  --max-samples 10000 \
+  --output-dir ./results
+```
+
+如果数据集还包含预计算 embedding 和 latency，可以完全离线运行：
+
+```bash
+./run_benchmark.sh \
+  --dataset /data/my_dataset.parquet \
+  --prompt-column prompt \
+  --response-column response \
+  --response-latency-column response_latency \
+  --embedding-column embedding \
+  --id-column category_id \
+  --delta 0.01,0.03,0.05 \
+  --bge-device cuda:0
+```
+
+`--response-latency-column` 可以省略。省略后 direct LLM latency 会记录为 `0.0`，缓存命中率和答案比较仍然可以计算，但 latency 对比没有实际意义。
+
+`--embedding-column` 也可以省略。省略后程序会使用配置的 BGE 模型实时计算 embedding。
+
+### 2.2 没有离线 GT：调用本地模型
+
+如果数据集只有 prompt，不要传 `--response-column`。默认在线后端是本地 Transformers 模型：
+
+```bash
+./run_benchmark.sh \
+  --dataset /data/prompts_only.csv \
+  --prompt-column prompt \
+  --online-backend local \
+  --local-model Qwen/Qwen2.5-7B-Instruct \
+  --local-model-dir /data/models \
+  --inference-device cuda:0 \
+  --max-new-tokens 512 \
+  --max-samples 100
+```
+
+模型不存在时会从 Hugging Face 下载到 `--local-model-dir`。如果模型仓库需要认证：
+
+```bash
+export HF_TOKEN="your-token"
+```
+
+本地模型模式需要足够的显存。建议先用 `--max-samples 10` 测试。
+
+### 2.3 没有离线 GT：调用 API
+
+API 后端兼容 OpenAI SDK。DashScope 是默认 endpoint。先通过环境变量设置密钥：
+
+```bash
+export DASHSCOPE_API_KEY="your-key"
+```
+
+然后运行：
+
+```bash
+./run_benchmark.sh \
+  --dataset /data/prompts_only.csv \
+  --prompt-column prompt \
+  --online-backend api \
+  --api-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+  --api-model YOUR_PROVIDER_MODEL_NAME \
+  --temperature 0.3 \
+  --max-samples 10
+```
+
+API key 按以下顺序读取：
+
+1. `SILICONFLOW_API_KEY`
+2. `DASHSCOPE_API_KEY`
+3. `OPENAI_API_KEY`
+
+API 模式可能为每条 prompt 发起多次付费请求。不要把密钥写进 README、数据集、Dockerfile 或 Git 仓库。
+
+### 2.4 Hugging Face 数据集
+
+```bash
+./run_benchmark.sh \
+  --dataset vCache/SemBenchmarkLmArena \
+  --max-samples 1000
+```
+
+## 3. Shell 参数说明
+
+| 参数 | 含义 |
+|---|---|
+| `--dataset PATH_OR_ID` | 必填。本地 CSV/Parquet 路径或 Hugging Face dataset ID。 |
+| `--mode` | 缓存模式，可用逗号分隔多个模式；默认 `vcache`。完整取值见 `--help`。 |
+| `--prompt-column` | prompt/query 列名，默认 `prompt`。 |
+| `--response-column` | 离线参考答案/GT 列名。没有该列且需要在线生成时必须省略。 |
+| `--response-latency-column` | 可选，直接 LLM 响应延迟列，单位为秒；缺失时按 `0.0` 处理。 |
+| `--embedding-column` | 可选，预计算 embedding 向量列；缺失时实时计算。 |
+| `--id-column` | 可选，语义等价类别 ID。相同 ID 表示答案在标签层面等价。没有可用 ID 时，自定义数据集退回到标准化字符串答案比较。 |
+| `--system-prompt-column` | 可选，system prompt/output format 列，默认 `output_format`。 |
+| `--delta` | vCache 目标错误率上界。默认 `0.05`，即 5%；支持 `0.01,0.03,0.05` 形式的参数扫描。越小越严格，通常缓存命中率也越低。 |
+| `--max-samples` | 最多处理多少行。首次测试建议设为 `10`。 |
+| `--iterations` | 每种配置重复次数，默认 `1`。 |
+| `--max-capacity` | HNSW 向量缓存最大条目数，默认 `1600000`；越大占用内存越多。 |
+| `--embedding-model` | `EmbeddingModel` 枚举名，默认 `GTE`，影响 embedding 模型和离线列名约定。 |
+| `--llm-model` | `LargeLanguageModel` 枚举名，默认 `LLAMA_3_8B`，主要用于离线列名约定和结果目录命名。API 实际模型由 `--api-model` 指定。 |
+| `--output-dir` | results、日志、图表和 checkpoint 输出目录。 |
+| `--checkpoint-interval` | 每处理 N 条保存一次 checkpoint，默认 `5000`。 |
+| `--force` | 已存在完整结果目录时仍然重新运行。 |
+| `--always-cache` | 启用实验性的 always-cache 插入行为。 |
+| `--bge-device` | embedding 设备，例如 `cuda:0` 或 `cpu`。 |
+| `--online-backend` | 没有 response 时选择 `local` 或 `api`，默认 `local`。 |
+| `--inference-device` | 本地在线 LLM 使用的设备。 |
+| `--local-model` | Hugging Face 本地模型 ID。 |
+| `--local-model-dir` | 本地模型下载和保存目录。 |
+| `--api-model` | API 服务商接受的实际模型名。 |
+| `--api-base-url` | OpenAI-compatible API endpoint。 |
+| `--temperature` | 在线生成 temperature。 |
+| `--max-new-tokens` | 本地模型最大生成 token 数，默认 `512`。 |
+| `--poetry` | 强制使用 `poetry run python`，通常不需要显式传入。 |
+| `--python PATH` | 绕过 Poetry，使用指定 Python。 |
+| `--conda-env NAME` | 强制使用真实存在的 Conda 环境；Poetry 环境不要使用此参数。 |
+| `--no-progress` | 关闭 tqdm 进度条。 |
+| `--dry-run` | 只显示解析后的配置，不执行 benchmark。 |
+
+查看完整帮助：
+
+```bash
+./run_benchmark.sh --help
 ```
 
 
-## How vCache Works
-
-vCache intelligently detects when a new prompt is semantically equivalent to a cached one, and adapts its decision boundaries based on your accuracy requirements.
-This lets it return cached model responses for semantically similar prompts (not just exact matches) reducing both inference latency and cost without sacrificing correctness.
-
-<p align="left">
-  <img src="docs/VCacheVisualizer.gif" alt="vCache Visualization" width="60%">
-</p>
-
-Please refer to the [vCache paper](https://arxiv.org/abs/2502.03771) for further details.
-
-
-### System Integration
-
-Semantic caches sit between the application server and the LLM inference backend.
-
-<p align="left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/vCache_architecture.png">
-    <source media="(prefers-color-scheme: light)" srcset="./docs/vCache_architecture_white.png">
-    <!-- Fallback -->
-    <img alt="vCache Architecture" src="./docs/vCache_architecture.png" width="50%">
-  </picture>
-</p>
-
-Applications can range from agentic systems and RAG pipelines to database systems issuing LLM-based SQL queries. The inference backend can be a closed-source API (e.g., OpenAI, Anthropic) or a proprietary model hosted on-prem or in the cloud (e.g., LLaMA on AWS).
-
-
-
-## Advanced Configuration
-
-> [NOTE]
-> vCache is currently in active development. Features and APIs may change as we continue to improve the system.
-
-vCache is modular and highly configurable. Below is an example showing how to customize key components:
-
-
-```python
-from vcache import (
-    HNSWLibVectorDB,
-    InMemoryEmbeddingMetadataStorage,
-    LLMComparisonSimilarityEvaluator,
-    SiliconFlowEmbeddingEngine,
-    SiliconFlowInferenceEngine,
-    VCache,
-    VCacheConfig,
-    VCachePolicy,
-    VerifiedDecisionPolicy,
-    MRUEvictionPolicy,
-)
-
-# 1. Configure the components for vCache
-config: VCacheConfig = VCacheConfig(
-    inference_engine=SiliconFlowInferenceEngine(),
-    embedding_engine=SiliconFlowEmbeddingEngine(),
-    vector_db=HNSWLibVectorDB(),
-    embedding_metadata_storage=InMemoryEmbeddingMetadataStorage(),
-    similarity_evaluator=LLMComparisonSimilarityEvaluator(
-        inference_engine=SiliconFlowInferenceEngine(temperature=0.0)
-    ),
-    eviction_policy=MRUEvictionPolicy(max_size=4096),
-)
-
-# 2. Choose a caching policy
-policy: VCachePolicy = VerifiedDecisionPolicy(delta=0.03)
-
-# 3. Initialize vCache with the configuration and policy
-vcache: VCache = VCache(config, policy)
-
-response: str = vcache.infer("Is the sky blue?")
-```
-
-You can swap out any component—such as the eviction policy or vector database—for your specific use case.
-
-By default, vCache uses:
-- `SiliconFlowInferenceEngine` (DashScope-compatible OpenAI SDK client)
-- `SiliconFlowEmbeddingEngine` (DashScope-compatible OpenAI SDK client)
-- `HNSWLibVectorDB`
-- `InMemoryEmbeddingMetadataStorage`
-- `NoEvictionPolicy`
-- `StringComparisonSimilarityEvaluator`
-- `VerifiedDecisionPolicy` with a maximum failure rate of 2%
-
-You can find complete working examples in the [`playground`](playground/) directory:
-
-- [`example_1.py`](playground/example_1.py) - Basic usage with sample data processing
-- [`example_2.py`](playground/example_2.py) - Advanced usage with cache hit tracking and timing
-
-
-### Eviction Policy
-vCache supports FIFO, LRU, MRU, and a custom SCU eviction policy. See the [Eviction Policy Documentation](vcache/vcache_core/cache/eviction_policy/README.md) for further details.
-
-
-
-## Developer Guide
-
-For development setup and contribution guidelines, see [CONTRIBUTING.md](CONTRIBUTING.md).
-
-
-
-## Benchmarking vCache
-
-vCache includes a benchmarking framework to evaluate:
-- **Cache hit rate**
-- **Error rate**
-- **Latency improvement**
-- **...**
-
-We provide four open benchmarks:
-- **SemCacheLmArena** (chat-style prompts) - [Dataset  ↗](https://huggingface.co/datasets/vCache/SemBenchmarkLmArena)
-- **SemCacheClassification** (classification queries) - [Dataset  ↗](https://huggingface.co/datasets/vCache/SemBenchmarkClassification)
-- **SemCacheSearchQueries** (real-world search logs) - [Dataset  ↗](https://huggingface.co/datasets/vCache/SemBenchmarkSearchQueries)
-- **vCache/SemBenchmarkCombo** (combines SemBenchmarkLmArena with SemBenchmarkSearchQueries with no-cache-hit scenarios) - [Dataset ↗](https://huggingface.co/datasets/vCache/SemBenchmarkCombo)
-
-See the [Benchmarking Documentation](benchmarks/ReadMe.md) for instructions.
-
-## Citation
-
-If you use vCache for your research, please cite our [paper](https://arxiv.org/abs/2502.03771).
-
-```bibtex
-@article{schroeder2025adaptive,
-  title={vCache: Verified Semantic Prompt Caching},
-  author={Schroeder, Luis Gaspar and Desai, Aditya and Cuadron, Alejandro and Chu, Kyle and Liu, Shu and Zhao, Mark and Krusche, Stephan and Kemper, Alfons and Zaharia, Matei and Gonzalez, Joseph E},
-  journal={arXiv preprint arXiv:2502.03771},
-  year={2025}
-}
-```

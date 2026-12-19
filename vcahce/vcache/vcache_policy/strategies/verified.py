@@ -174,6 +174,7 @@ class VerifiedDecisionPolicy(VCachePolicy):
     def process_request(
         self, prompt: str, system_prompt: Optional[str], id_set: int
     ) -> tuple[bool, str, EmbeddingMetadataObj]:
+        self.last_decision_trace = {"has_nearest_neighbor": False}
         """
         Process a request using dynamic local threshold policy.
 
@@ -197,7 +198,8 @@ class VerifiedDecisionPolicy(VCachePolicy):
         if self.inference_engine is None or self.cache is None:
             raise ValueError("Policy has not been setup")
 
-        knn = self.cache.get_knn(prompt=prompt, k=1)
+        trace_top_k = max(1, int(os.environ.get("VCACHE_DECISION_TRACE_TOP_K", "5")))
+        knn = self.cache.get_knn(prompt=prompt, k=trace_top_k)
         if not knn:
             response = self.inference_engine.create(
                 prompt=prompt, system_prompt=system_prompt
@@ -226,6 +228,48 @@ class VerifiedDecisionPolicy(VCachePolicy):
         action = self.bayesian.select_action(
             similarity_score=similarity_score, metadata=nn_metadata
         )
+        top_k_candidates = []
+        for rank, (candidate_score, candidate_embedding_id) in enumerate(knn, 1):
+            try:
+                candidate_metadata = self.cache.get_metadata(candidate_embedding_id)
+                top_k_candidates.append(
+                    {
+                        "rank": rank,
+                        "embedding_id": int(candidate_embedding_id),
+                        "id_set": (
+                            int(getattr(candidate_metadata, "id_set"))
+                            if getattr(candidate_metadata, "id_set", None) is not None
+                            else None
+                        ),
+                        "similarity_score": float(candidate_score),
+                        "prompt": str(getattr(candidate_metadata, "prompt", "") or ""),
+                    }
+                )
+            except Exception:
+                top_k_candidates.append(
+                    {
+                        "rank": rank,
+                        "embedding_id": int(candidate_embedding_id),
+                        "id_set": None,
+                        "similarity_score": float(candidate_score),
+                        "metadata_unavailable": True,
+                    }
+                )
+        self.last_decision_trace = {
+            "has_nearest_neighbor": True,
+            "nearest_neighbor_id": int(getattr(nn_metadata, "embedding_id", -1)),
+            "nearest_neighbor_prompt": str(getattr(nn_metadata, "prompt", "") or ""),
+            "nearest_neighbor_response": str(getattr(nn_metadata, "response", "") or ""),
+            "similarity_score": float(similarity_score),
+            "observations": list(getattr(nn_metadata, "observations", []) or []),
+            "observation_count": len(getattr(nn_metadata, "observations", []) or []),
+            "bayesian_action": str(getattr(action, "value", action)),
+            "bayesian_t_hat": getattr(nn_metadata, "t_hat", None),
+            "bayesian_gamma": getattr(nn_metadata, "gamma", None),
+            "bayesian_var_t": getattr(nn_metadata, "var_t", None),
+            "top_k_candidates": top_k_candidates,
+            **dict(getattr(self.bayesian, "last_decision_trace", {}) or {}),
+        }
 
         match action:
             case _Action.EXPLOIT:
@@ -505,8 +549,20 @@ class _Algorithm:
         similarity_score = round(similarity_score, 3)
         similarities: np.ndarray = np.array([obs[0] for obs in metadata.observations])
         labels: np.ndarray = np.array([obs[1] for obs in metadata.observations])
+        self.last_decision_trace = {
+            "similarity_score_rounded": float(similarity_score),
+            "observation_count": int(min(len(similarities), len(labels))),
+        }
 
-        if len(similarities) < 6 or len(labels) < 6:
+        min_observations = int(os.environ.get("VCACHE_MIN_OBSERVATIONS", "6"))
+        if len(similarities) < min_observations or len(labels) < min_observations:
+            self.last_decision_trace.update(
+                {
+                    "min_observations": min_observations,
+                    "decision_reason": "insufficient_observations",
+                    "bayesian_action": _Action.EXPLORE.value,
+                }
+            )
             return _Action.EXPLORE
 
         t_hat, gamma, var_t = self._estimate_parameters(
@@ -514,6 +570,14 @@ class _Algorithm:
         )
 
         if t_hat == -1:
+            self.last_decision_trace.update(
+                {
+                    "min_observations": min_observations,
+                    "t_hat": None,
+                    "decision_reason": "threshold_estimation_failed",
+                    "bayesian_action": _Action.EXPLORE.value,
+                }
+            )
             return _Action.EXPLORE
         metadata.gamma = gamma
         metadata.t_hat = t_hat
@@ -534,10 +598,25 @@ class _Algorithm:
         #    df.to_csv(f'tau_latencies_{timestamp}.csv', index=False)
 
         u: float = random.uniform(0, 1)
-        if u <= tau:
-            return _Action.EXPLORE
-        else:
-            return _Action.EXPLOIT
+        chosen_action = _Action.EXPLORE if u <= tau else _Action.EXPLOIT
+        self.last_decision_trace.update(
+            {
+                "min_observations": min_observations,
+                "t_hat": float(t_hat),
+                "gamma": float(gamma),
+                "var_t": float(var_t),
+                "tau": float(tau),
+                "random_draw_u": float(u),
+                "decision_rule": "explore if random_draw_u <= tau else exploit",
+                "decision_reason": (
+                    "bayesian_exploration_sampled"
+                    if chosen_action == _Action.EXPLORE
+                    else "bayesian_exploitation_sampled"
+                ),
+                "bayesian_action": chosen_action.value,
+            }
+        )
+        return chosen_action
 
     def _estimate_parameters(
         self, similarities: np.ndarray, labels: np.ndarray

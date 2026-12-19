@@ -161,3 +161,11 @@ class Cache:
             List[EmbeddingMetadataObj]: A list of all embedding metadata objects.
         """
         return self.embedding_store.embedding_metadata_storage.get_all_embedding_metadata_objects()
+
+    def save_checkpoint(self, directory: str, slot: int) -> None:
+        """Save cache contents for benchmark resume."""
+        self.embedding_store.save_checkpoint(directory, slot)
+
+    def load_checkpoint(self, directory: str, slot: int) -> None:
+        """Restore cache contents for benchmark resume."""
+        self.embedding_store.load_checkpoint(directory, slot)

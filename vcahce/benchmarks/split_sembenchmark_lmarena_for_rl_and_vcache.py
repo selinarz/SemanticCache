@@ -1,15 +1,17 @@
 from __future__ import annotations
-
+# python split_sembenchmark_lmarena_for_rl_and_vcache.py   --dataset vCache/SemBenchmarkLmArena   --split train   --hf-cache-base ~/hfcache   --out-rl-train-json /data1/wuyinjun/semantic_cache_dataset/dataset/semantic_prompt_cache_lmbenchmark2500_pairs_balanced_train2.json   --out-rl-val-json /data1/wuyinjun/semantic_cache_dataset/dataset/semantic_prompt_cache_lmbenchmark2500_pairs_balanced_val2.json   --out-rl-test-json /data1/wuyinjun/semantic_cache_dataset/dataset/semantic_prompt_cache_lmbenchmark2500_pairs_balanced_test2.json   --out-vcache-csv /data1/wuyinjun/semantic_cache_dataset/dataset/filtered_SemBenchmarkLmArena_train2.csv   --pos-fraction 0.5 --debug-group-topk 50   --rl-sample-mode uniform
 import argparse
+import collections
 import json
 import os
 import random
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
-
+# poetry run python /data1/wuyinjun/semantic_cache_dataset/dataset/split_sembenchmark_lmarena_for_rl_and_vcache.py  --dataset vCache/SemBenchmarkLmArena   --split train   --hf-cache-base ~/hfcache   --out-rl-train-json /data1/wuyinjun/semantic_cache_dataset/dataset/semantic_prompt_cache_lmbenchmark2500_pairs_balanced_train2.json   --out-rl-val-json /data1/wuyinjun/semantic_cache_dataset/dataset/semantic_prompt_cache_lmbenchmark2500_pairs_balanced_val2.json   --out-rl-test-json /data1/wuyinjun/semantic_cache_dataset/dataset/semantic_prompt_cache_lmbenchmark2500_pairs_balanced_test2.json   --out-vcache-csv /data1/wuyinjun/semantic_cache_dataset/dataset/filtered_SemBenchmarkLmArena_train2.csv   --pos-fraction 0.5 --debug-group-topk 50   --rl-sample-mode uniform  
 import pandas as pd
 from datasets import Dataset, load_dataset
-
-
+# poetry run python benchmarks/split_sembenchmark_lmarena_for_rl_and_vcache.py   --dataset vCache/SemBenchmarkClassification   --split train   --hf-cache-base /data1/wuyinjun/semantic_cache_dataset/dataset/hfcache   --output-mode raw   --debug-group-topk 50   --rl-size 3400   --rl-train-size 3000   --rl-val-size 200   --rl-test-size 200   --out-raw-train-parquet /data1/wuyinjun/semantic_cache_dataset/dataset/classi_rl_train.parquet   --out-raw-val-parquet   /data1/wuyinjun/semantic_cache_dataset/dataset/classi_rl_val.parquet   --out-raw-test-parquet  /data1/wuyinjun/semantic_cache_dataset/dataset/classi_rl_test.parquet   --out-vcache-csv     /data1/wuyinjun/semantic_cache_dataset/dataset/filtered_sembenchmark_classification.csv
+# poetry run python benchmarks/split_sembenchmark_lmarena_for_rl_and_vcache.py   --dataset vCache/SemBenchmarkSearchQueries   --split train   --hf-cache-base /data1/wuyinjun/semantic_cache_dataset/dataset/hfcache   --output-mode raw   --debug-group-topk 50   --rl-size 6000   --rl-train-size 5400   --rl-val-size 300   --rl-test-size 300   --out-raw-train-parquet /data1/wuyinjun/semantic_cache_dataset/dataset/sq_rl_train.parquet   --out-raw-val-parquet   /data1/wuyinjun/semantic_cache_dataset/dataset/sq_rl_val.parquet   --out-raw-test-parquet  /data1/wuyinjun/semantic_cache_dataset/dataset/sq_rl_test.parquet   --out-vcache-csv        /data1/wuyinjun/semantic_cache_dataset/dataset/filtered_SemBenchmarksqArena_train.csv
+# poetry run python benchmarks/split_sembenchmark_lmarena_for_rl_and_vcache.py   --dataset vCache/SemBenchmarkLmArena   --split train   --hf-cache-base /data1/wuyinjun/semantic_cache_dataset/dataset/hfcache   --output-mode raw   --debug-group-topk 50   --rl-size 4000   --rl-train-size 3600   --rl-val-size 200   --rl-test-size 200   --out-raw-train-parquet /data1/wuyinjun/semantic_cache_dataset/dataset/lmarena_rl_train.parquet   --out-raw-val-parquet   /data1/wuyinjun/semantic_cache_dataset/dataset/lmarena_rl_val.parquet   --out-raw-test-parquet  /data1/wuyinjun/semantic_cache_dataset/dataset/lmarena_rl_test.parquet   --out-vcache-csv        /data1/wuyinjun/semantic_cache_dataset/dataset/filtered_SemBenchmarkLmArena_train.csv
 def _ensure_hf_cache_env(hf_cache_base: str | None = None) -> Dict[str, str]:
     hf_cache_base = hf_cache_base or os.environ.get("HF_CACHE_BASE", "/tmp/hf")
     hf_home = os.path.join(hf_cache_base, "home")
@@ -78,6 +80,20 @@ def _export_csv(ds: Dataset, out_path: str) -> None:
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     ds.to_pandas().to_csv(out_path, index=False)
+
+
+def _export_parquet(ds: Dataset, out_path: str) -> None:
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    try:
+        to_parquet = getattr(ds, "to_parquet", None)
+        if callable(to_parquet):
+            to_parquet(out_path)
+            return
+    except Exception:
+        pass
+    ds.to_pandas().to_parquet(out_path, index=False)
 
 
 def _build_group_index(
@@ -159,10 +175,11 @@ def _pick_sentence_2(
 def _targets_for_size(rng: random.Random, *, size: int, pos_fraction: float) -> List[int]:
     if abs(float(pos_fraction) - 0.5) > 1e-12:
         raise ValueError("pos_fraction must be exactly 0.5 to enforce 1:1 labels per split")
-    if int(size) % 2 != 0:
-        raise ValueError(f"split size must be even to enforce 1:1 labels per split. got size={int(size)}")
-    half = int(size) // 2
-    targets: List[int] = [1] * half + [0] * half
+    size_int = int(size)
+    if size_int <= 0:
+        raise ValueError(f"split size must be > 0. got size={size_int}")
+    half = size_int // 2
+    targets: List[int] = [1] * half + [0] * (size_int - half)
     rng.shuffle(targets)
     return targets
 
@@ -256,6 +273,30 @@ def _build_pairs(
     return pairs
 
 
+def _compute_train_val_test_sizes(total: int) -> Tuple[int, int, int]:
+    total_int = int(total)
+    if total_int <= 0:
+        raise ValueError(f"total must be > 0. got total={total_int}")
+
+    train = int(round(float(total_int) * 15.0 / 17.0))
+    if train <= 0:
+        train = max(total_int - (total_int // 10) - (total_int // 30), 1)
+
+    # Fixed point iteration to satisfy:
+    # val = train//10, test = train//30, and train+val+test = total
+    for _ in range(100):
+        val = int(train) // 10
+        test = int(train) // 30
+        new_train = total_int - val - test
+        if new_train == train:
+            return int(train), int(val), int(test)
+        train = new_train
+
+    raise ValueError(
+        f"Failed to converge train/val/test sizes for total={total_int} with val=train//10 and test=train//30"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -290,29 +331,83 @@ def main() -> None:
         help="If no group key is available, allow random pairing (labels still follow pos-fraction but are not semantically grounded).",
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--train-related-size",
+        type=int,
+        choices=[5000, 10000, 15000, 20000],
+        default=20000,
+        help="Total number of train-related raw samples (train+val+test). Choices: 5k/10k/15k/20k.",
+    )
+    parser.add_argument(
+        "--exclude-from-vcache-size",
+        type=int,
+        default=5000,
+        help="How many rows to exclude from vCache CSV/Parquet. vCache size will be |dataset|-exclude-size (default: 20000).",
+    )
     parser.add_argument("--rl-size", type=int, default=4000)
     parser.add_argument("--rl-train-size", type=int, default=3600)
     parser.add_argument("--rl-val-size", type=int, default=200)
     parser.add_argument("--rl-test-size", type=int, default=200)
     parser.add_argument(
         "--out-rl-train-json",
-        required=True,
+        default=None,
         help="Output path for RL train JSON array (3800 by default).",
     )
     parser.add_argument(
         "--out-rl-val-json",
-        required=True,
+        default=None,
         help="Output path for RL val JSON array (200 by default).",
     )
     parser.add_argument(
         "--out-rl-test-json",
-        required=True,
+        default=None,
         help="Output path for RL test JSON array (200 by default).",
     )
     parser.add_argument(
         "--out-vcache-csv",
-        required=True,
+        default=None,
         help="Output CSV path for the remaining vCache test dataset (all other rows).",
+    )
+    parser.add_argument(
+        "--out-vcache-parquet",
+        default=None,
+        help="Optional parquet path for the remaining vCache test dataset (all other rows).",
+    )
+    parser.add_argument(
+        "--output-mode",
+        choices=["pairs", "raw", "both"],
+        default="raw",
+        help="Output mode: 'pairs' for RL correct(0/1) pairs, 'raw' for unmodified train/val/test splits, 'both' for both outputs.",
+    )
+    parser.add_argument(
+        "--out-raw-train-csv",
+        default=None,
+        help="Output CSV path for raw train split (unmodified schema).",
+    )
+    parser.add_argument(
+        "--out-raw-val-csv",
+        default=None,
+        help="Output CSV path for raw val split (unmodified schema).",
+    )
+    parser.add_argument(
+        "--out-raw-test-csv",
+        default=None,
+        help="Output CSV path for raw test split (unmodified schema).",
+    )
+    parser.add_argument(
+        "--out-raw-train-parquet",
+        default=None,
+        help="Optional parquet path for raw train split (unmodified schema).",
+    )
+    parser.add_argument(
+        "--out-raw-val-parquet",
+        default=None,
+        help="Optional parquet path for raw val split (unmodified schema).",
+    )
+    parser.add_argument(
+        "--out-raw-test-parquet",
+        default=None,
+        help="Optional parquet path for raw test split (unmodified schema).",
     )
     parser.add_argument(
         "--hf-cache-base",
@@ -342,16 +437,73 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # Handle parameter aliases for backward compatibility
+    # Check if user used old parameter names and map them to new ones
+    import sys
+    cmd_args = sys.argv[1:]
+    
+    # Map old parameter names to new ones
+    if '--train-related-size' not in cmd_args:
+        # Check for alternative names that user might use
+        for i, arg in enumerate(cmd_args):
+            if arg == '--train-size' and i + 1 < len(cmd_args):
+                args.train_related_size = int(cmd_args[i + 1])
+                break
+
+    output_mode = str(args.output_mode)
+    if output_mode not in {"pairs", "raw", "both"}:
+        raise ValueError(f"Invalid output_mode={output_mode}")
+
+    want_pairs = output_mode in {"pairs", "both"}
+    want_raw = output_mode in {"raw", "both"}
+
+    if want_pairs:
+        missing = [
+            k
+            for k in [
+                "out_rl_train_json",
+                "out_rl_val_json",
+                "out_rl_test_json",
+            ]
+            if not getattr(args, k)
+        ]
+        vcache_ok = bool(getattr(args, "out_vcache_csv")) or bool(getattr(args, "out_vcache_parquet"))
+        if not vcache_ok:
+            missing.append("out_vcache_csv/out_vcache_parquet")
+        if missing:
+            raise ValueError(
+                "Missing required output paths for output-mode='pairs': " + ", ".join(missing)
+            )
+
+    if want_raw:
+        # For each split, require at least one output (csv or parquet)
+        raw_train_ok = bool(getattr(args, "out_raw_train_csv")) or bool(getattr(args, "out_raw_train_parquet"))
+        raw_val_ok = bool(getattr(args, "out_raw_val_csv")) or bool(getattr(args, "out_raw_val_parquet"))
+        raw_test_ok = bool(getattr(args, "out_raw_test_csv")) or bool(getattr(args, "out_raw_test_parquet"))
+        missing = []
+        if not raw_train_ok:
+            missing.append("out_raw_train_csv/out_raw_train_parquet")
+        if not raw_val_ok:
+            missing.append("out_raw_val_csv/out_raw_val_parquet")
+        if not raw_test_ok:
+            missing.append("out_raw_test_csv/out_raw_test_parquet")
+        if missing:
+            raise ValueError(
+                "Missing required output paths for output-mode='raw': " + ", ".join(missing)
+            )
+
     if args.offline:
         os.environ.setdefault("HF_DATASETS_OFFLINE", "1")
         os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
-    total_rl = int(args.rl_train_size) + int(args.rl_val_size) + int(args.rl_test_size)
-    if total_rl != int(args.rl_size):
+    train_related_total = int(args.train_related_size)
+    train_raw_size, val_raw_size, test_raw_size = _compute_train_val_test_sizes(train_related_total)
+    total_rl = int(train_raw_size) + int(val_raw_size) + int(test_raw_size)
+    if total_rl != int(train_related_total):
         raise ValueError(
-            f"rl-size mismatch: rl_size={int(args.rl_size)} but train+val+test={total_rl}"
+            f"train-related-size mismatch: train_related_size={int(train_related_total)} but train+val+test={total_rl}"
         )
 
     if not (0.0 <= float(args.pos_fraction) <= 1.0):
@@ -360,12 +512,23 @@ def main() -> None:
     cache_paths = _ensure_hf_cache_env(args.hf_cache_base)
     hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACEHUB_API_TOKEN")
 
-    ds = load_dataset(
-        args.dataset,
-        split=args.split,
-        cache_dir=cache_paths["DATASETS_CACHE"],
-        token=hf_token,
-    )
+    # Check if dataset is a local parquet file
+    if os.path.isfile(args.dataset) and args.dataset.endswith('.parquet'):
+        # Load local parquet file
+        ds = load_dataset(
+            "parquet",
+            data_files=args.dataset,
+            split=args.split,
+            cache_dir=cache_paths["DATASETS_CACHE"],
+        )
+    else:
+        # Load from HuggingFace hub
+        ds = load_dataset(
+            args.dataset,
+            split=args.split,
+            cache_dir=cache_paths["DATASETS_CACHE"],
+            token=hf_token,
+        )
 
     if not isinstance(ds, Dataset):
         raise ValueError("Expected a single Dataset split")
@@ -379,14 +542,83 @@ def main() -> None:
     rng = random.Random(int(args.seed))
     n = int(ds.num_rows)
 
-    rl_indices = _sample_rl_indices(rng, n, int(args.rl_size))
-    rl_indices_set = set(rl_indices)
-    vcache_indices = [i for i in range(n) if i not in rl_indices_set]
+    exclude_from_vcache_size = int(args.exclude_from_vcache_size)
+    
+    if exclude_from_vcache_size > n:
+        raise ValueError(
+            f"exclude-from-vcache-size={exclude_from_vcache_size} > dataset size n={n}"
+        )
+    if train_related_total > exclude_from_vcache_size:
+        raise ValueError(
+            f"train-related-size={train_related_total} > exclude-from-vcache-size={exclude_from_vcache_size}. "
+            "To keep vCache CSV disjoint from train/val/test, train-related-size must be <= exclude-from-vcache-size."
+        )
+
+    excluded_indices = rng.sample(list(range(n)), exclude_from_vcache_size)
+    rng.shuffle(excluded_indices)
+    excluded_set = set(excluded_indices)
+    vcache_indices = [i for i in range(n) if i not in excluded_set]
+
+    train_related_indices = excluded_indices[:train_related_total]
+    train_raw_indices = train_related_indices[:train_raw_size]
+    val_raw_indices = train_related_indices[train_raw_size : train_raw_size + val_raw_size]
+    test_raw_indices = train_related_indices[train_raw_size + val_raw_size :]
 
     ds_vcache = ds.select(vcache_indices)
-    _export_csv(ds_vcache, args.out_vcache_csv)
+    if args.out_vcache_csv:
+        _export_csv(ds_vcache, args.out_vcache_csv)
+    if args.out_vcache_parquet:
+        _export_parquet(ds_vcache, args.out_vcache_parquet)
 
-    ds_rl_pool = ds.select(rl_indices)
+    if want_raw:
+        ds_raw_train = ds.select(train_raw_indices)
+        ds_raw_val = ds.select(val_raw_indices)
+        ds_raw_test = ds.select(test_raw_indices)
+
+        if args.out_raw_train_csv:
+            _export_csv(ds_raw_train, args.out_raw_train_csv)
+            print(
+                f"[OK] Raw train CSV: rows={int(ds_raw_train.num_rows)} -> {os.path.abspath(args.out_raw_train_csv)}"
+            )
+        if args.out_raw_val_csv:
+            _export_csv(ds_raw_val, args.out_raw_val_csv)
+            print(
+                f"[OK] Raw val CSV:   rows={int(ds_raw_val.num_rows)} -> {os.path.abspath(args.out_raw_val_csv)}"
+            )
+        if args.out_raw_test_csv:
+            _export_csv(ds_raw_test, args.out_raw_test_csv)
+            print(
+                f"[OK] Raw test CSV:  rows={int(ds_raw_test.num_rows)} -> {os.path.abspath(args.out_raw_test_csv)}"
+            )
+        if args.out_raw_train_parquet:
+            _export_parquet(ds_raw_train, args.out_raw_train_parquet)
+            print(
+                f"[OK] Raw train parquet: rows={int(ds_raw_train.num_rows)} -> {os.path.abspath(args.out_raw_train_parquet)}"
+            )
+        if args.out_raw_val_parquet:
+            _export_parquet(ds_raw_val, args.out_raw_val_parquet)
+            print(
+                f"[OK] Raw val parquet:   rows={int(ds_raw_val.num_rows)} -> {os.path.abspath(args.out_raw_val_parquet)}"
+            )
+        if args.out_raw_test_parquet:
+            _export_parquet(ds_raw_test, args.out_raw_test_parquet)
+            print(
+                f"[OK] Raw test parquet:  rows={int(ds_raw_test.num_rows)} -> {os.path.abspath(args.out_raw_test_parquet)}"
+            )
+
+        if args.out_vcache_csv:
+            print(
+                f"[OK] vCache test CSV: rows={int(ds_vcache.num_rows)} -> {os.path.abspath(args.out_vcache_csv)}"
+            )
+        if args.out_vcache_parquet:
+            print(
+                f"[OK] vCache test parquet: rows={int(ds_vcache.num_rows)} -> {os.path.abspath(args.out_vcache_parquet)}"
+            )
+
+        if output_mode == "raw":
+            return
+
+    ds_rl_pool = ds.select(train_related_indices)
 
     prompts_rl: List[str]
     groups_rl: List[Any] | None
@@ -409,7 +641,7 @@ def main() -> None:
         groups_total = len(group_sizes)
         groups_ge2 = sum(1 for s in group_sizes if s >= 2)
         pos_capacity = sum((s * (s - 1)) // 2 for s in group_sizes if s >= 2)
-        required_pos = (int(args.rl_train_size) + int(args.rl_val_size) + int(args.rl_test_size)) // 2
+        required_pos = (int(train_raw_size) + int(val_raw_size) + int(test_raw_size)) // 2
         print(
             f"[INFO] group_key={group_key} groups={groups_total} groups>=2={groups_ge2} "
             f"pos_pair_capacity={pos_capacity} required_pos_pairs={required_pos}"
@@ -464,13 +696,13 @@ def main() -> None:
 
     used_pair_keys: set[Tuple[str, str]] = set()
     train_targets = _targets_for_size(
-        rng, size=int(args.rl_train_size), pos_fraction=float(args.pos_fraction)
+        rng, size=int(train_raw_size), pos_fraction=float(args.pos_fraction)
     )
     val_targets = _targets_for_size(
-        rng, size=int(args.rl_val_size), pos_fraction=float(args.pos_fraction)
+        rng, size=int(val_raw_size), pos_fraction=float(args.pos_fraction)
     )
     test_targets = _targets_for_size(
-        rng, size=int(args.rl_test_size), pos_fraction=float(args.pos_fraction)
+        rng, size=int(test_raw_size), pos_fraction=float(args.pos_fraction)
     )
 
     train_pairs = _build_pairs(
@@ -531,9 +763,14 @@ def main() -> None:
         print("[WARN] No group key used; pairs are randomly labeled (see --allow-random-labels).")
     else:
         print(f"[OK] Using group_key={group_key} for correct labels")
-    print(
-        f"[OK] vCache test CSV: rows={int(ds_vcache.num_rows)} -> {os.path.abspath(args.out_vcache_csv)}"
-    )
+    if args.out_vcache_csv:
+        print(
+            f"[OK] vCache test CSV: rows={int(ds_vcache.num_rows)} -> {os.path.abspath(args.out_vcache_csv)}"
+        )
+    if args.out_vcache_parquet:
+        print(
+            f"[OK] vCache test parquet: rows={int(ds_vcache.num_rows)} -> {os.path.abspath(args.out_vcache_parquet)}"
+        )
 
 
 if __name__ == "__main__":

@@ -9,6 +9,11 @@ class BenchmarkInferenceEngine(InferenceEngine):
     It is used for benchmarking purposes.
     """
 
+    def __init__(self):
+        """Initialize the BenchmarkInferenceEngine with next_response set to None."""
+        super().__init__()
+        self.next_response = None
+
     def set_next_response(self, response: str):
         """
         Set the next response to be returned by create.

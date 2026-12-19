@@ -15,4 +15,10 @@ benchmarks/*.parquet
 bin/*
 .venv/
 .env
+results/
+benchmarks/results/
+datasets/
+*.tar
+*.tar.gz
 *.DS_Store
+*.parquet

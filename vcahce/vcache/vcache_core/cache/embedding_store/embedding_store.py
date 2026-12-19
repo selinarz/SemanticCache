@@ -1,3 +1,5 @@
+import os
+import pickle
 import threading
 from typing import List
 
@@ -144,3 +146,47 @@ class EmbeddingStore:
             int: The number of embeddings in the vector database.
         """
         return self.vector_db.size()
+
+    def save_checkpoint(self, directory: str, slot: int) -> None:
+        """Atomically save the vector index and in-memory metadata."""
+        if not hasattr(self.vector_db, "save_checkpoint"):
+            raise TypeError("Configured vector DB does not support checkpoints")
+        if not hasattr(self.embedding_metadata_storage, "metadata_storage"):
+            raise TypeError("Configured metadata storage does not support checkpoints")
+
+        os.makedirs(directory, exist_ok=True)
+        index_path = os.path.join(directory, f"cache_index_{slot}.bin")
+        state_path = os.path.join(directory, f"cache_state_{slot}.pkl")
+        tmp_index_path = f"{index_path}.tmp.{os.getpid()}"
+        tmp_state_path = f"{state_path}.tmp.{os.getpid()}"
+        try:
+            vector_db_state = self.vector_db.save_checkpoint(tmp_index_path)
+            state = {
+                "vector_db": vector_db_state,
+                "metadata_storage": self.embedding_metadata_storage.metadata_storage,
+            }
+            with open(tmp_state_path, "wb") as checkpoint_file:
+                pickle.dump(state, checkpoint_file, protocol=pickle.HIGHEST_PROTOCOL)
+                checkpoint_file.flush()
+                os.fsync(checkpoint_file.fileno())
+            if os.path.exists(tmp_index_path):
+                os.replace(tmp_index_path, index_path)
+            os.replace(tmp_state_path, state_path)
+        finally:
+            for tmp_path in (tmp_index_path, tmp_state_path):
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+
+    def load_checkpoint(self, directory: str, slot: int) -> None:
+        """Restore the vector index and in-memory metadata from a checkpoint."""
+        if not hasattr(self.vector_db, "load_checkpoint"):
+            raise TypeError("Configured vector DB does not support checkpoints")
+        if not hasattr(self.embedding_metadata_storage, "metadata_storage"):
+            raise TypeError("Configured metadata storage does not support checkpoints")
+
+        index_path = os.path.join(directory, f"cache_index_{slot}.bin")
+        state_path = os.path.join(directory, f"cache_state_{slot}.pkl")
+        with open(state_path, "rb") as checkpoint_file:
+            state = pickle.load(checkpoint_file)
+        self.vector_db.load_checkpoint(index_path, state["vector_db"])
+        self.embedding_metadata_storage.metadata_storage = state["metadata_storage"]

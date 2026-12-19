@@ -13,6 +13,9 @@ import torch
 class EmbeddingModel:
     """ 计算文本的向量嵌入 """
     def __init__(self, model_name=None, device=None):
+        trust_remote_code = os.environ.get("BGE_TRUST_REMOTE_CODE", "0").lower() in {
+            "1", "true", "yes", "on"
+        }
        
         if model_name is None:
             # Prefer a machine-local cached model for offline operation.
@@ -56,10 +59,10 @@ class EmbeddingModel:
         if os.path.isdir(model_name):
             tok_json = os.path.join(model_name, "tokenizer.json")
             if os.path.isfile(tok_json):
-                self.tokenizer = AutoTokenizer.from_pretrained(model_name, tokenizer_file=tok_json, local_files_only=True)
+                self.tokenizer = AutoTokenizer.from_pretrained(model_name, tokenizer_file=tok_json, local_files_only=True, trust_remote_code=trust_remote_code)
             else:
-                self.tokenizer = AutoTokenizer.from_pretrained(model_name, local_files_only=True)
-            self.model = AutoModel.from_pretrained(model_name, local_files_only=True)
+                self.tokenizer = AutoTokenizer.from_pretrained(model_name, local_files_only=True, trust_remote_code=trust_remote_code)
+            self.model = AutoModel.from_pretrained(model_name, local_files_only=True, trust_remote_code=trust_remote_code)
         else:
             # Use HuggingFace hub (model_name is a valid repo ID)
             # Ensure HF_ENDPOINT is set for mirror usage
@@ -70,8 +73,8 @@ class EmbeddingModel:
                 os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
             
             print(f"[INFO] Loading model {model_name} from {os.environ.get('HF_ENDPOINT')}")
-            self.tokenizer = AutoTokenizer.from_pretrained(model_name)
-            self.model = AutoModel.from_pretrained(model_name)
+            self.tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote_code)
+            self.model = AutoModel.from_pretrained(model_name, trust_remote_code=trust_remote_code)
 
         # Move model to specified device if provided
         if device is not None:
@@ -82,6 +85,13 @@ class EmbeddingModel:
             print(f"[DEVICE] EmbeddingModel loaded on {current_device}")
 
         self.model.eval()
+
+    def _pool(self, last_hidden_state, attention_mask=None):
+        """Masked mean pooling used by the original embedding implementation."""
+        if attention_mask is None:
+            return last_hidden_state.mean(dim=1)
+        mask = attention_mask.to(dtype=last_hidden_state.dtype).unsqueeze(-1)
+        return (last_hidden_state * mask).sum(dim=1) / mask.sum(dim=1).clamp_min(1.0)
 
     def get_embedding(self, text):
         """ 获取文本的向量嵌入 """
@@ -95,13 +105,7 @@ class EmbeddingModel:
         with torch.no_grad():
             outputs = self.model(**inputs)
 
-        hs = outputs.last_hidden_state  # [1, L, H]
-        attn = inputs.get("attention_mask", None)
-        if attn is None:
-            pooled = hs.mean(dim=1)
-        else:
-            attn_f = attn.to(dtype=hs.dtype).unsqueeze(-1)
-            pooled = (hs * attn_f).sum(dim=1) / attn_f.sum(dim=1).clamp_min(1.0)
+        pooled = self._pool(outputs.last_hidden_state, inputs.get("attention_mask"))
 
         return pooled.squeeze().cpu().numpy()
 
@@ -132,13 +136,7 @@ class EmbeddingModel:
         with torch.no_grad():
             outputs = self.model(**inputs)
 
-        hs = outputs.last_hidden_state  # [1, L, H]
-        attn = inputs.get("attention_mask", None)
-        if attn is None:
-            pooled = hs.mean(dim=1)
-        else:
-            attn_f = attn.to(dtype=hs.dtype).unsqueeze(-1)
-            pooled = (hs * attn_f).sum(dim=1) / attn_f.sum(dim=1).clamp_min(1.0)
+        pooled = self._pool(outputs.last_hidden_state, inputs.get("attention_mask"))
 
         # Keep dtype/device for downstream similarity computation.
         return pooled.squeeze()
@@ -185,18 +183,7 @@ class EmbeddingModel:
         with torch.no_grad():
             outputs = self.model(**inputs)
 
-        hs = outputs.last_hidden_state  # [B, L, H]
-        attn = inputs.get("attention_mask", None)
-        if attn is None:
-            # Fallback to unmasked mean (shouldn't happen for HF tokenizers)
-            return hs.mean(dim=1)
-
-        # Masked mean pooling: sum over real tokens / count(real tokens)
-        # This reproduces the batch_size=1 behavior (no pad tokens).
-        attn_f = attn.to(dtype=hs.dtype).unsqueeze(-1)  # [B, L, 1]
-        summed = (hs * attn_f).sum(dim=1)  # [B, H]
-        counts = attn_f.sum(dim=1).clamp_min(1.0)  # [B, 1]
-        return summed / counts
+        return self._pool(outputs.last_hidden_state, inputs.get("attention_mask"))
     def get_token_embeddings(self, texts, max_length=None, device=None, return_device=None):
         """
         获取token级别的嵌入（用于指针网络输入）
@@ -319,7 +306,9 @@ class EmbeddingModel:
                 else:
                     outputs = self.model(**inputs)
 
-                emb_list.append(outputs.last_hidden_state.mean(dim=1))
+                emb_list.append(
+                    self._pool(outputs.last_hidden_state, inputs.get("attention_mask"))
+                )
                 del outputs
                 if torch.cuda.is_available():
                     torch.cuda.synchronize()

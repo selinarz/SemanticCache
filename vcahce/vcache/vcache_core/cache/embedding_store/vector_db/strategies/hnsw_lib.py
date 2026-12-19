@@ -179,3 +179,38 @@ class HNSWLibVectorDB(VectorDB):
             int: The number of embeddings in the vector database.
         """
         return self.embedding_count
+
+    def save_checkpoint(self, filepath: str) -> dict:
+        """Save the HNSW index and return the state needed to restore it."""
+        if self.index is None:
+            return {
+                "is_empty": True,
+                "embedding_count": 0,
+                "next_embedding_id": 0,
+            }
+        self.index.save_index(filepath)
+        return {
+            "is_empty": False,
+            "embedding_count": self.embedding_count,
+            "next_embedding_id": self.__next_embedding_id,
+            "dim": self.dim,
+            "space": self.space,
+            "ef": self.ef,
+        }
+
+    def load_checkpoint(self, filepath: str, state: dict) -> None:
+        """Restore a previously saved HNSW index."""
+        if state.get("is_empty", False):
+            self.index = None
+            self.embedding_count = 0
+            self.__next_embedding_id = 0
+            return
+
+        self.dim = int(state["dim"])
+        self.space = str(state["space"])
+        self.ef = int(state.get("ef") or 400)
+        self.index = hnswlib.Index(space=self.space, dim=self.dim)
+        self.index.load_index(filepath, max_elements=self.max_elements)
+        self.index.set_ef(self.ef)
+        self.embedding_count = int(state["embedding_count"])
+        self.__next_embedding_id = int(state["next_embedding_id"])

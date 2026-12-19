@@ -3,6 +3,7 @@ import queue
 import random
 import threading
 import time
+import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, Tuple
 
@@ -70,7 +71,6 @@ class VerifiedSplitterDecisionPolicy(VCachePolicy):
         candidate_selection: str = "top_k",
         candidate_k: int = 10,
         use_cached_candidate_segments: bool = False,
-        score_mode: str = "avg_full_and_maxsim",
     ):
         self.bayesian = _Algorithm(delta=delta)
         self.similarity_evaluator: Optional[SimilarityEvaluator] = None
@@ -92,57 +92,39 @@ class VerifiedSplitterDecisionPolicy(VCachePolicy):
         # If True, cache a candidate's MaxSim segment-embedding tensor in metadata at insert time
         # (or lazily on first use), and at query time only segment the query (single-text forward).
         self.use_cached_candidate_segments = bool(use_cached_candidate_segments)
-        # How to compute the *final* similarity score used by the Bayesian thresholding:
-        # - "avg_full_and_maxsim": 0.5 * (full cosine + symmetric MaxSim), both mapped to [0,1]
-        # - "legacy_weighted": legacy behavior (coarse weight ~0, (row+col)/2 mapped to [0,1])
-        self.score_mode = str(score_mode).lower().strip()
 
     @staticmethod
-    def _maxsim_from_tensors(query_tensor, corpus_tensor, *, score_mode: str = "avg_full_and_maxsim") -> float:
+    def _maxsim_from_tensors(query_tensor, corpus_tensor) -> float:
         """
-        Compute symmetric MaxSim similarity in raw cosine space (typically [-1, 1]) given:
+        Compute MaxSim similarity in [0, 1] given:
           - query_tensor:  [S_q+1, H] (last row is full embed)
           - corpus_tensor: [S_c+1, H] (last row is full embed)
-
-        NOTE: We intentionally treat the full embedding (last row) as an additional "segment"
-        for MaxSim, so it participates in the MaxSim row/col aggregation.
-
-        NOTE: The policy previously combined a separate "full embedding cosine" term with MaxSim
-        and optionally mapped/clamped scores. This implementation intentionally returns only the
-        symmetric MaxSim (avg of row/col) with no mapping/clamping.
         """
         import torch
         import torch.nn.functional as F
 
         dev = query_tensor.device
+        weights = torch.softmax(torch.tensor([-1e9, 0.0, 0.0], device=dev, dtype=torch.float32), dim=0)
+        w_coarse, w_row, w_col = weights.tolist()
+
         qt = query_tensor.to(dtype=torch.float32)
         ct = corpus_tensor.to(dtype=torch.float32, device=qt.device)
 
-        # MaxSim over *all* rows, including the last "full embedding" row.
-        query_vectors = qt
-        corpus_vectors = ct
-        if query_vectors.shape[0] > 0 and corpus_vectors.shape[0] > 0:
-            qn = F.normalize(query_vectors, p=2, dim=-1)
-            cn = F.normalize(corpus_vectors, p=2, dim=-1)
+        coarse = F.cosine_similarity(qt[-1:, :], ct[-1:, :]).squeeze()
+        query_sentence = qt[:-1, :]
+        corpus_sentence = ct[:-1, :]
+        if query_sentence.shape[0] > 0 and corpus_sentence.shape[0] > 0:
+            qn = F.normalize(query_sentence, p=2, dim=-1)
+            cn = F.normalize(corpus_sentence, p=2, dim=-1)
             cos = torch.mm(qn, cn.T)
-            # Symmetric MaxSim in [-1,1]
-            max_cos_sim_row = torch.max(cos, dim=1).values  # [Q]
-            max_cos_sim_col = torch.max(cos, dim=0).values  # [C]
-
-            # Weighted version (training-style). Cache policy has no learned per-segment weights,
-            # so we use uniform weights (equivalent to mean, but keeps the weighting structure).
-            query_weights = torch.ones(max_cos_sim_row.shape[0], device=dev, dtype=torch.float32)
-            corpus_weights = torch.ones(max_cos_sim_col.shape[0], device=dev, dtype=torch.float32)
-            row_score = torch.sum(max_cos_sim_row * query_weights) / (torch.sum(query_weights) + 1e-8)  # A->B
-            col_score = torch.sum(max_cos_sim_col * corpus_weights) / (torch.sum(corpus_weights) + 1e-8)  # B->A
+            row_score = torch.max(cos, dim=1).values.mean()
+            col_score = torch.max(cos, dim=0).values.mean()
         else:
             row_score = torch.tensor(0.0, device=dev)
             col_score = torch.tensor(0.0, device=dev)
 
-        # Weighted mix between row/col (uniform by default).
-        mix = torch.softmax(torch.tensor([0.0, 0.0], device=dev, dtype=torch.float32), dim=0)
-        raw = mix[0] * row_score + mix[1] * col_score
-        return float(raw.item())
+        raw = (w_coarse * coarse) + (w_row * row_score) + (w_col * col_score)
+        return float(torch.clamp((raw + 1.0) / 2.0, 0.0, 1.0).item())
 
     def _maybe_cache_candidate_segments(self, embedding_id: int) -> None:
         """
@@ -226,7 +208,7 @@ class VerifiedSplitterDecisionPolicy(VCachePolicy):
             ) from e
 
         query_tensor, corpus_tensor = self.splitter.split_pair_return_maxsim_tensors(query, candidate)
-        return self._maxsim_from_tensors(query_tensor, corpus_tensor, score_mode=getattr(self, "score_mode", "avg_full_and_maxsim"))
+        return self._maxsim_from_tensors(query_tensor, corpus_tensor)
 
     def _maxsim_similarity_from_encoded(self, query_enc: dict, candidate_prompt: str) -> float:
         """
@@ -250,7 +232,7 @@ class VerifiedSplitterDecisionPolicy(VCachePolicy):
             pass
 
         query_tensor, corpus_tensor = self.splitter.split_pair_return_maxsim_tensors_from_encoded(query_enc, cand_enc)
-        return self._maxsim_from_tensors(query_tensor, corpus_tensor, score_mode=getattr(self, "score_mode", "avg_full_and_maxsim"))
+        return self._maxsim_from_tensors(query_tensor, corpus_tensor)
 
     def _select_nn_by_maxsim(
         self, prompt: str
@@ -307,6 +289,7 @@ class VerifiedSplitterDecisionPolicy(VCachePolicy):
     def process_request(
         self, prompt: str, system_prompt: Optional[str], id_set: int
     ) -> Tuple[bool, str, EmbeddingMetadataObj]:
+        self.last_decision_trace = {"has_nearest_neighbor": False}
         if self.inference_engine is None or self.cache is None:
             raise ValueError("Policy has not been setup")
 
@@ -328,6 +311,69 @@ class VerifiedSplitterDecisionPolicy(VCachePolicy):
             return False, response, EmbeddingMetadataObj(embedding_id=-1, response="")
 
         action = self.bayesian.select_action(similarity_score=similarity_score, metadata=nn_metadata)
+        self.last_decision_trace = {
+            "has_nearest_neighbor": True,
+            "nearest_neighbor_id": int(getattr(nn_metadata, "embedding_id", -1)),
+            "nearest_neighbor_prompt": str(getattr(nn_metadata, "prompt", "") or ""),
+            "nearest_neighbor_response": str(getattr(nn_metadata, "response", "") or ""),
+            "similarity_score": float(similarity_score),
+            "observations": list(getattr(nn_metadata, "observations", []) or []),
+            "observation_count": len(getattr(nn_metadata, "observations", []) or []),
+            "bayesian_action": str(getattr(action, "value", action)),
+            "bayesian_t_hat": getattr(nn_metadata, "t_hat", None),
+            "bayesian_gamma": getattr(nn_metadata, "gamma", None),
+            "bayesian_var_t": getattr(nn_metadata, "var_t", None),
+        }
+
+        try:
+            trace_enabled = str(os.environ.get("VCACHE_SPLITTER_TRACE", "0")).strip() in {"1", "true", "True"}
+            trace_text = str(os.environ.get("VCACHE_SPLITTER_TRACE_TEXT", "1")).strip() in {"1", "true", "True"}
+            maxlen = int(os.environ.get("VCACHE_SPLITTER_TRACE_MAXLEN", "200"))
+        except Exception:
+            trace_enabled = False
+            trace_text = True
+            maxlen = 200
+
+        if trace_enabled:
+            try:
+                nn_id = int(getattr(nn_metadata, "embedding_id", -1))
+            except Exception:
+                nn_id = -1
+
+            q_text = str(prompt)
+            c_text = str(getattr(nn_metadata, "prompt", "") or "")
+            if maxlen > 0:
+                if len(q_text) > maxlen:
+                    q_text = q_text[: maxlen - 3] + "..."
+                if len(c_text) > maxlen:
+                    c_text = c_text[: maxlen - 3] + "..."
+
+            action_str = str(getattr(action, "name", None) or str(action))
+            self.logger.info(
+                "VCACHE SPLITTER: action=%s nn_id=%s maxsim=%.4f",
+                action_str,
+                nn_id,
+                float(similarity_score),
+            )
+
+            if trace_text:
+                self.logger.info("VCACHE SPLITTER: query=%r", q_text)
+                self.logger.info("VCACHE SPLITTER: candidate=%r", c_text)
+
+            if getattr(self.splitter, "enable_rl_splitter", True):
+                try:
+                    seg_q, seg_c = self.splitter.split_pair_return_segments(str(prompt), str(getattr(nn_metadata, "prompt", "") or ""))
+                    seg_q_s = " | ".join([str(x) for x in (seg_q or [])])
+                    seg_c_s = " | ".join([str(x) for x in (seg_c or [])])
+                    if maxlen > 0:
+                        if len(seg_q_s) > maxlen:
+                            seg_q_s = seg_q_s[: maxlen - 3] + "..."
+                        if len(seg_c_s) > maxlen:
+                            seg_c_s = seg_c_s[: maxlen - 3] + "..."
+                    self.logger.info("VCACHE SPLITTER: segments_query=%r", seg_q_s)
+                    self.logger.info("VCACHE SPLITTER: segments_candidate=%r", seg_c_s)
+                except Exception as e:
+                    self.logger.warning(f"VCACHE SPLITTER: failed to compute segments for trace: {e}")
 
         match action:
             case _Action.EXPLOIT:
@@ -406,7 +452,7 @@ class VerifiedSplitterDecisionPolicy(VCachePolicy):
                         # Fall back to existing encoded-pair path for correctness
                         s = self._maxsim_similarity_from_encoded(query_enc, cached_prompt)
                     else:
-                        s = self._maxsim_from_tensors(query_tensor, cand_tensor, score_mode=getattr(self, "score_mode", "avg_full_and_maxsim"))
+                        s = self._maxsim_from_tensors(query_tensor, cand_tensor)
                 else:
                     s = self._maxsim_similarity_from_encoded(query_enc, cached_prompt)
             except Exception as e:
@@ -510,5 +556,4 @@ class VerifiedSplitterDecisionPolicy(VCachePolicy):
             )
         except (ValueError, KeyError):
             return
-
 

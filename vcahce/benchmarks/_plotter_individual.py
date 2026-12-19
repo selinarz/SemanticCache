@@ -1,6 +1,7 @@
 import json
 from typing import TYPE_CHECKING
-
+import numpy as np
+# import pandas as pd
 import matplotlib.pyplot as plt
 import pandas as pd
 from scipy import stats
@@ -49,21 +50,33 @@ def generate_individual_plots(
 def __plot_accuracy_precision_recall_f1_score(
     benchmark: "Benchmark", df: pd.DataFrame, font_size: int
 ):
-    accuracy_acc_list = compute_accuracy_cumulative_list(
-        tp=df["tp_list"],
-        fp=df["fp_list"],
-        tn=df["tn_list"],
-        fn=df["fn_list"],
-    )
-    precision_acc_list = compute_precision_cumulative_list(
-        tp=df["tp_list"], fp=df["fp_list"]
-    )
-    recall_acc_list = compute_recall_cumulative_list(tp=df["tp_list"], fn=df["fn_list"])
-    f1_score_acc_list = compute_f1_score_cumulative_list(
-        tp=df["tp_list"],
-        fp=df["fp_list"],
-        fn=df["fn_list"],
-    )
+    if getattr(benchmark, "metric_scope", "all") == "reusable_only":
+        eligible = df["metric_eligible_list"].cumsum().replace(0, np.nan)
+        tp = df["tp_list"].cumsum()
+        fp = df["fp_list"].cumsum()
+        tn = df["tn_list"].cumsum()
+        precision_acc_list = (tp / (tp + fp).replace(0, np.nan)).fillna(0.0)
+        recall_acc_list = (tp / eligible).fillna(0.0)
+        accuracy_acc_list = ((tp + tn) / eligible).fillna(0.0)
+        f1_score_acc_list = (
+            2
+            * precision_acc_list
+            * recall_acc_list
+            / (precision_acc_list + recall_acc_list).replace(0, np.nan)
+        ).fillna(0.0)
+    else:
+        accuracy_acc_list = compute_accuracy_cumulative_list(
+            tp=df["tp_list"], fp=df["fp_list"], tn=df["tn_list"], fn=df["fn_list"]
+        )
+        precision_acc_list = compute_precision_cumulative_list(
+            tp=df["tp_list"], fp=df["fp_list"]
+        )
+        recall_acc_list = compute_recall_cumulative_list(
+            tp=df["tp_list"], fn=df["fn_list"]
+        )
+        f1_score_acc_list = compute_f1_score_cumulative_list(
+            tp=df["tp_list"], fp=df["fp_list"], fn=df["fn_list"]
+        )
 
     fig, axes = plt.subplots(2, 2, figsize=(25, 20))
     sample_index = range(1, len(accuracy_acc_list) + 1)
@@ -121,12 +134,21 @@ def __plot_error_rate_cache_hit_rate_duration_avg_latency(
     is_static: bool,
     parameter: float,
 ):
-    error_rate_acc_list = compute_error_rate_cumulative_list(fp=df["fp_list"])
-    error_rate_acc_list = [rate * 100 for rate in error_rate_acc_list]
-    cache_hit_rate_acc_list = compute_cache_hit_rate_cumulative_list(
-        cache_hit_list=df["cache_hit_list"]
-    )
-    cache_hit_rate_acc_list = [rate * 100 for rate in cache_hit_rate_acc_list]
+    if getattr(benchmark, "metric_scope", "all") == "reusable_only":
+        eligible = df["metric_eligible_list"].cumsum().replace(0, np.nan)
+        error_rate_acc_list = (
+            df["fp_list"].cumsum() / eligible * 100
+        ).fillna(0.0)
+        cache_hit_rate_acc_list = (
+            df["cache_hit_list"].cumsum() / eligible * 100
+        ).fillna(0.0)
+    else:
+        error_rate_acc_list = compute_error_rate_cumulative_list(fp=df["fp_list"])
+        error_rate_acc_list = [rate * 100 for rate in error_rate_acc_list]
+        cache_hit_rate_acc_list = compute_cache_hit_rate_cumulative_list(
+            cache_hit_list=df["cache_hit_list"]
+        )
+        cache_hit_rate_acc_list = [rate * 100 for rate in cache_hit_rate_acc_list]
 
     duration_vcache_acc_list = compute_duration_cumulative_list(
         latency_list=df["latency_vectorq_list"]

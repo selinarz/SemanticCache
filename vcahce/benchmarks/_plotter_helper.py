@@ -18,6 +18,9 @@ def convert_to_dataframe_from_benchmark(benchmark: "Benchmark") -> tuple:
         "fp_list": benchmark.fp_list,
         "tn_list": benchmark.tn_list,
         "fn_list": benchmark.fn_list,
+        "metric_eligible_list": getattr(
+            benchmark, "metric_eligible_list", [1] * len(benchmark.cache_hit_list)
+        ),
         "latency_direct_list": benchmark.latency_direct_list,
         "latency_vectorq_list": benchmark.latency_vcache_list,
     }
@@ -53,6 +56,9 @@ def convert_to_dataframe_from_json_file(
     fp_list = json_data["fp_list"]
     tn_list = json_data["tn_list"]
     fn_list = json_data["fn_list"]
+    metric_eligible_list = json_data.get(
+        "metric_eligible_list", [1] * len(cache_hit_list)
+    )
     latency_direct_list = json_data["latency_direct_list"]
     latency_vcache_list = json_data["latency_vectorq_list"]
 
@@ -65,6 +71,7 @@ def convert_to_dataframe_from_json_file(
         fp_list = fp_list[chopped_index:]
         tn_list = tn_list[chopped_index:]
         fn_list = fn_list[chopped_index:]
+        metric_eligible_list = metric_eligible_list[chopped_index:]
         latency_direct_list = latency_direct_list[chopped_index:]
         latency_vcache_list = latency_vcache_list[chopped_index:]
 
@@ -75,6 +82,7 @@ def convert_to_dataframe_from_json_file(
         "fp_list": fp_list,
         "tn_list": tn_list,
         "fn_list": fn_list,
+        "metric_eligible_list": metric_eligible_list,
         "latency_direct_list": latency_direct_list,
         "latency_vectorq_list": latency_vcache_list,
     }
