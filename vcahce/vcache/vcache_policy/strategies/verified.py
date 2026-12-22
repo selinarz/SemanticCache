@@ -88,7 +88,7 @@ class VerifiedDecisionPolicy(VCachePolicy):
     Dynamic local threshold policy that computes optimal thresholds for each embedding.
     """
 
-    def __init__(self, delta: float = 0.01):
+    def __init__(self, delta: float = 0.01, *, insert_all: bool = False):
         """
         Initialize dynamic local threshold policy.
 
@@ -97,7 +97,10 @@ class VerifiedDecisionPolicy(VCachePolicy):
 
         Args:
             delta: The delta value to use for threshold computation.
+            insert_all: Insert each processed request with its own response.
+                This also obtains the current response on cache hits.
         """
+        self.insert_all = insert_all
         self.bayesian = _Algorithm(delta=delta)
         self.similarity_evaluator: Optional[SimilarityEvaluator] = None
         self.inference_engine: Optional[InferenceEngine] = None
@@ -273,6 +276,11 @@ class VerifiedDecisionPolicy(VCachePolicy):
 
         match action:
             case _Action.EXPLOIT:
+                if self.insert_all:
+                    current_response = self.inference_engine.create(
+                        prompt=prompt, system_prompt=system_prompt
+                    )
+                    self.cache.add(prompt=prompt, response=current_response, id_set=id_set)
                 return True, nn_metadata.response, nn_metadata
             case _Action.EXPLORE:
                 response = self.inference_engine.create(
@@ -288,6 +296,8 @@ class VerifiedDecisionPolicy(VCachePolicy):
                     label_id_set=id_set,
                 )
 
+                if self.insert_all:
+                    self.cache.add(prompt=prompt, response=response, id_set=id_set)
                 return False, response, nn_metadata
 
     def __update_cache(
@@ -429,7 +439,8 @@ class VerifiedDecisionPolicy(VCachePolicy):
             )
             return
 
-        if not should_have_exploited:
+        # Insert-all exploration already inserted the current request synchronously.
+        if not self.insert_all and not should_have_exploited:
             self.cache.add(prompt=prompt, response=new_response, id_set=id_set)
 
         try:

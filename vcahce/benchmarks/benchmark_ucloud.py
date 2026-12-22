@@ -261,8 +261,8 @@ class KeySegmentSelectorEmbeddingEngine:
         # on sys.path, so torch.load would fail with:
         #   ModuleNotFoundError: No module named 'KeySegmentEnv'
         selector_dir_str = str(selector_dir)
-        if selector_dir_str not in sys.path:
-            sys.path.insert(0, selector_dir_str)
+        # PYTHONPATH may already list the selector after vcahce/model.py.
+        sys.path[:] = [selector_dir_str] + [p for p in sys.path if p != selector_dir_str]
         import importlib.util
         policy_path = selector_dir / "model.py"
         policy_spec = importlib.util.spec_from_file_location("ucloud_key_selector_policy", policy_path)
@@ -1116,6 +1116,11 @@ def _parse_args() -> argparse.Namespace:
         help="Rows to process; defaults to all rows.",
     )
     parser.add_argument(
+        "--insert-all",
+        action="store_true",
+        help="Insert each request with its recorded response, even on cache hits.",
+    )
+    parser.add_argument(
         "--warm-cache-dataset",
         type=Path,
         default=None,
@@ -1393,6 +1398,8 @@ def main() -> None:
             / "results"
             / f"ucloud_labeled_{model_dir_name}_{retrieval_label}"
         )
+    if args.insert_all:
+        output_dir /= "insert_all"
     os.environ["VCACHE_OUTPUT_DIR"] = str(output_dir)
     if args.device:
         os.environ["BGE_DEVICE"] = args.device
@@ -2029,7 +2036,9 @@ def main() -> None:
                 self.last_decision_trace = trace
                 return result
 
-        bm._make_verified_decision_policy = lambda delta: SelectorRerankPolicy(delta=delta)
+        bm._make_verified_decision_policy = lambda delta: SelectorRerankPolicy(
+            delta=delta, insert_all=args.insert_all
+        )
     else:
         class OrdinaryWrongCandidateAuditPolicy(bm.VerifiedDecisionPolicy):
             """Verified vCache policy with bounded wrong-ID_Set diagnostics."""
@@ -2177,7 +2186,9 @@ def main() -> None:
                 return result
 
         bm._make_verified_decision_policy = (
-            lambda delta: OrdinaryWrongCandidateAuditPolicy(delta=delta)
+            lambda delta: OrdinaryWrongCandidateAuditPolicy(
+                delta=delta, insert_all=args.insert_all
+            )
         )
 
     random.seed(args.seed)
@@ -2268,6 +2279,7 @@ def main() -> None:
         f"Warm cache: "
         f"{str(warm_cache_dataset_path) + ' (' + str(min(args.warm_cache_max_samples or warm_cache_row_count, warm_cache_row_count)) + ' rows)' if warm_cache_dataset_path is not None else 'disabled'}\n"
         f"Result root: {output_dir}\n"
+        f"Insert every request: {'enabled' if args.insert_all else 'disabled'}\n"
         f"Minimum observations before exploit: {args.min_observations}\n"
         f"Similarity and decision policy: "
         f"{('Jev ' + args.jev_model + ' similarity with original dynamic policy') if jev_verifier is not None else 'embedding similarity with original dynamic policy'}\n"

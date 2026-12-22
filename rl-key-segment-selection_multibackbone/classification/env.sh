@@ -31,5 +31,5 @@ export KEY_SELECTOR_SOURCE_DIR="$code" KEY_SELECTOR_LONG_CANDIDATES=1 PYTHONDONT
 cd "$vc"
 py=${PYTHON:-$vc/.venv/bin/python}
 if [[ ! -x "$py" ]]; then py=$(poetry env info --executable); fi
-export PYTHONPATH="$vc:$code${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$code:$vc${PYTHONPATH:+:$PYTHONPATH}"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1

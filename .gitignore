@@ -23,3 +23,16 @@ vcahce/benchmarks/results/
 .DS_Store
 .venv/
 .env
+# Local KeySelector diagrams and drawing scripts
+/docs/keyselector/draw_keyselector.py
+/docs/keyselector/draw_keyselector_detailed.py
+/docs/keyselector/draw_keyselector_evaluation.py
+/docs/keyselector/keyselector_architecture.pdf
+/docs/keyselector/keyselector_architecture.png
+/docs/keyselector/keyselector_architecture.svg
+/docs/keyselector/keyselector_architecture_detailed.pdf
+/docs/keyselector/keyselector_architecture_detailed.png
+/docs/keyselector/keyselector_architecture_detailed.svg
+/docs/keyselector/keyselector_evaluation_pipeline.pdf
+/docs/keyselector/keyselector_evaluation_pipeline.png
+/docs/keyselector/keyselector_evaluation_pipeline.svg
