@@ -1,5 +1,6 @@
 import random
 import unittest
+from unittest.mock import patch
 from collections import OrderedDict
 from types import SimpleNamespace as NS
 
@@ -16,6 +17,21 @@ class MaxSimTests(unittest.TestCase):
         self.data = {"a": [1., 0.], "b": [0., 1.], "c": [-1., 0.], "": [0., -1.]}
         self.encode = lambda words: np.array([self.data[w] for w in words], dtype=np.float32)
         self.table = KeywordTable([list("abc")], self.encode, 4, [""])
+
+    def test_mvr_grouping(self):
+        from segment_maxsim import GroupTable, grouped, membership
+        prompt = "not good, good music"
+        words = ["not", "good", "good", "music"]
+        membership.cache_clear()
+        self.addCleanup(membership.cache_clear)
+        with patch("segment_maxsim.boundaries", return_value={prompt: [9]}):
+            self.assertEqual(grouped(prompt, words, [3, 1, 0, 2]), ["not good", "good music"])
+            self.assertEqual(grouped(prompt, words, [2, 0]), ["not", "good"])
+            self.data.update({"not good": [1., 0.], "good music": [0., 1.]})
+            table = GroupTable([dict(prompt=prompt, segments=words)], self.encode, 4)
+            selections = table.pack(0, [(0, 1), (0, 1, 2, 3)])
+            np.testing.assert_allclose(table.cross(selections, selections), [[1, .75], [.75, 1]])
+            np.testing.assert_allclose(table.paired(selections, selections[::-1]), [.75, .75])
 
     def test_padding_and_negative_scores(self):
         x = self.table.pack(0, [(0, 1), (0,)])

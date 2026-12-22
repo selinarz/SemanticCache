@@ -13,8 +13,12 @@ fi
 bart=${BART:-/data1/zhengzishan/models/distilbart-cnn-12-6}
 mode=${MODE:-concatenated_cosine}
 eta=${ETA:-0.003}
-case "$mode" in maxsim|concatenated_cosine) ;; *) exit 2;; esac
+case "$mode" in maxsim|concatenated_cosine|segment_maxsim) ;; *) exit 2;; esac
 run="$data/runs/${mode}_eta${eta}"
+if [[ "$mode" == segment_maxsim ]]; then
+  run="${MVR_DIR:?Set MVR_DIR to a selected MVR experiment}/${mode}_eta${eta}"
+  export MVR_BOUNDARIES="$MVR_DIR/boundaries.json"
+fi
 if [[ "${LABELS:-bce}" == mr ]]; then
  [[ "$mode" == concatenated_cosine ]] || exit 2
  run="$data/runs/mr"

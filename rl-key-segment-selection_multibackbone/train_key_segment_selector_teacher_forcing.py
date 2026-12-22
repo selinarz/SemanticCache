@@ -409,6 +409,14 @@ def evaluate_pair_reward(
             min_k=args.reward_min_k,
             greedy=True,
         )
+        if args.similarity_mode == "segment_maxsim":
+            from segment_maxsim import grouped
+            for example, indices, mask in zip(
+                batch["examples"], selection.indices.tolist(), selection.selected_mask.tolist()
+            ):
+                keep = [index for index, valid in zip(indices, mask) if valid]
+                selected_texts[example.key] = grouped(example.prompt, example.segments, keep)
+            continue
         if args.similarity_mode == "maxsim":
             for example, embeddings, indices, mask in zip(
                 batch["examples"], batch["embeddings"], selection.indices.tolist(), selection.selected_mask.tolist()
@@ -424,7 +432,18 @@ def evaluate_pair_reward(
                 example.segments[index] for index in positions or [0]
             )
 
-    if args.similarity_mode == "maxsim":
+    if args.similarity_mode == "segment_maxsim":
+        from segment_maxsim import score_groups
+        scores = []
+        for start in range(0, len(pairs), args.embedding_batch_size):
+            chunk = pairs[start:start + args.embedding_batch_size]
+            left, right = [
+                [selected_texts[prompt_key(pair, side)] for pair in chunk]
+                for side in ("a", "b")
+            ]
+            scores.append(score_groups(encoder, device, left, right))
+        similarity = torch.cat(scores)
+    elif args.similarity_mode == "maxsim":
         from keyword_maxsim import torch_maxsim
         def padded(sequences):
             vectors = [selected_vectors[tuple(row)] for row in sequences]
@@ -528,7 +547,7 @@ def parse_args() -> argparse.Namespace:
         help="Validation pair JSONL for checkpoint selection by fixed-calibrator RL reward.",
     )
     parser.add_argument("--reward-min-k", type=int, default=1)
-    parser.add_argument("--similarity-mode", choices=("concatenated_cosine", "maxsim"),
+    parser.add_argument("--similarity-mode", choices=("concatenated_cosine", "maxsim", "segment_maxsim"),
                         default="concatenated_cosine", help="Validation reward similarity for SFT checkpoint selection.")
     parser.add_argument("--reward-concat", choices=("space", "direct", "newline"), default="space")
     parser.add_argument("--seed", type=int, default=42)
@@ -585,6 +604,14 @@ def main() -> None:
         KeywordExample(key=str(index), prompt="", segments=segments, gold_indices=())
         for index, segments in enumerate(reward_segments)
     ]
+    if args.similarity_mode == "segment_maxsim":
+        reward_examples = list({
+            prompt_key(pair, side): KeywordExample(
+                prompt_key(pair, side), side_value(pair.metadata, "prompt", side),
+                tuple(getattr(pair, f"segments_{side}")), ()
+            )
+            for pair in reward_pairs for side in ("a", "b")
+        }.values())
     encoder = FrozenSegmentEncoder(args.embedding_model).to(device)
     cache = SegmentEmbeddingCache(
         encoder,

@@ -78,6 +78,8 @@ class KeySegmentRL4COPolicy(nn.Module):
         max_k = None if int(env.max_k) <= 0 else int(env.max_k)
         min_k = max(1, int(getattr(env, "min_k", 1)))
         distinct = {}
+        if phase == "train" and hasattr(self, "sft_reference"):
+            distinct = {side: {"reference": self.sft_reference} for side in ("a", "b")}
         if getattr(env, "distinct_words", False):
             rows = env._batch_rows(td)
             for side in ("a", "b"):
@@ -90,9 +92,7 @@ class KeySegmentRL4COPolicy(nn.Module):
                         for text in getattr(row, f"segments_{side}")
                     ]
                     padded.append(ids + [-1] * (mask.shape[1] - len(ids)))
-                distinct[side] = {
-                    "distinct_group_ids": torch.tensor(padded, device=mask.device)
-                }
+                distinct.setdefault(side, {})["distinct_group_ids"] = torch.tensor(padded, device=mask.device)
         sel_a = self.selector.select(
             td["segment_embeddings_a"], td["segment_mask_a"],
             max_k=max_k, greedy=greedy, min_k=min_k,
@@ -123,10 +123,13 @@ class KeySegmentRL4COPolicy(nn.Module):
                 sel_a.span_mask.float().sum(dim=1)
                 + sel_b.span_mask.float().sum(dim=1)
             ).detach().mean()
-        return {
+        output = {
             "actions": actions,
             "log_likelihood": log_likelihood,
             "reward": reward,
             "entropy": entropy,
             "info": info,
         }
+        if sel_a.reference_kl is not None:
+            output["selector_kl"] = sel_a.reference_kl + sel_b.reference_kl
+        return output

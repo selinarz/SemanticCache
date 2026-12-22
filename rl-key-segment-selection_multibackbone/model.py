@@ -123,6 +123,7 @@ class Selection:
     span_starts: torch.Tensor | None = None
     span_ends: torch.Tensor | None = None
     span_mask: torch.Tensor | None = None
+    reference_kl: torch.Tensor | None = None
 # pointer network 选择结果 indices为选中的下标
 
 #关键词选择
@@ -272,6 +273,7 @@ class SegmentPointerPolicy(nn.Module):
         required_mask: torch.Tensor | None = None,
         require_one_from_mask: bool = False,
         distinct_group_ids: torch.Tensor | None = None,
+        reference: SegmentPointerPolicy | None = None,
     ) -> Selection:
         batch, count, dim = embeddings.shape
         encoded = self._contextualize(embeddings, valid_mask)
@@ -280,6 +282,15 @@ class SegmentPointerPolicy(nn.Module):
         state = state / valid_mask.sum(1, keepdim=True).clamp_min(1)
         decoder_input = self.start.expand(batch, -1)
         chosen, logps, entropies = [], [], []
+        reference_kl = None
+        if reference is not None:
+            with torch.no_grad():
+                reference.eval()
+                ref_encoded = reference._contextualize(embeddings, valid_mask)
+                ref_state = ref_encoded.masked_fill(~valid_mask.unsqueeze(-1), 0).sum(1)
+                ref_state = ref_state / valid_mask.sum(1, keepdim=True).clamp_min(1)
+                ref_keys = reference.key(ref_encoded)
+                reference_kl = embeddings.new_zeros(batch)
         # A fixed-size tensor is needed for batching, but the actual number of
         # selected segments is variable. Permit selecting every available
         # candidate so min_k=2 also works for a two-token prompt.
@@ -356,6 +367,17 @@ class SegmentPointerPolicy(nn.Module):
             distribution = Categorical(logits=logits)
             action = logits.argmax(-1) if greedy else distribution.sample()
             active = available.any(-1) & (selected_valid[:, :step].sum(-1) == step)
+            if reference is not None:
+                with torch.no_grad():
+                    ref_input = reference.start.expand(batch, -1) if step == 0 else decoder_input
+                    ref_state = reference.query(ref_input, ref_state)
+                    ref_scores = (ref_keys * reference.pointer_query(ref_state).unsqueeze(1)).sum(-1)
+                    ref_logits = torch.cat([ref_scores * reference.scale, reference.stop(ref_state)], dim=1)
+                    masked = logits == torch.finfo(logits.dtype).min
+                    ref_logits = ref_logits.masked_fill(masked, torch.finfo(ref_logits.dtype).min)
+                    ref_dist = Categorical(logits=ref_logits)
+                divergence = torch.distributions.kl_divergence(distribution, ref_dist)
+                reference_kl = reference_kl + divergence.masked_fill(~active, 0.)
             is_stop = action == count
             choose_segment = active & ~is_stop
             index = torch.where(choose_segment, action.clamp_max(count - 1), torch.zeros_like(action))
@@ -380,6 +402,7 @@ class SegmentPointerPolicy(nn.Module):
             selected_mask=selected_mask,
             log_likelihood=torch.stack(logps, 1).sum(1),
             entropy=torch.stack(entropies, 1).sum(1),
+            reference_kl=reference_kl,
         )
 
 

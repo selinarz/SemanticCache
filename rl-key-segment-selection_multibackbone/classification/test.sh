@@ -5,12 +5,23 @@ test -s "$dataset"
 module=benchmarks.benchmark_ucloud
 case "$1" in
  base) flags=(--joint-question-history-embedding); dest="$data/base";;
- selector|joint)
+ selector|selector_kl|joint)
  if [[ $1 == joint ]]; then
   module=benchmarks.benchmark_generation_augmented_selector
   ckpt="$run/joint/best.ckpt"
+ elif [[ $1 == selector_kl ]]; then ckpt="$run/rl_kl0.02/best.ckpt"
  else ckpt="$run/rl/best.ckpt"; fi
  test -s "$ckpt"
+ if [[ "$mode" == segment_maxsim ]]; then
+  export MVR_BOUNDARIES="$MVR_DIR/test_boundaries.json"
+  if [[ ! -s "$MVR_BOUNDARIES" ]]; then
+   weights=("$MVR_DIR"/ckpt/epoch=*.ckpt)
+   [[ ${#weights[@]} == 1 && -s ${weights[0]} ]]
+   limit=$("$py" -c 'import json,sys; print(json.load(open(sys.argv[1]))["max_segments"])' "$MVR_DIR/fixed_validation.json")
+   BGE_MODEL_PATH="$embed" PYTHONPATH="$(dirname "$MVR_DIR"):$PYTHONPATH" \
+    "$py" "$kit/mvr_export.py" test "${weights[0]}" "$limit" "$data" "$MVR_BOUNDARIES"
+  fi
+ fi
  flags=(--key-selector-checkpoint "$ckpt"
   --key-selector-min-k 2 --key-selector-max-k 4
   --selector-filter-profile classification --selector-word-tokenizer spacy-noun-chunks

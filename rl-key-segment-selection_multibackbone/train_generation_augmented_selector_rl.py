@@ -65,7 +65,7 @@ class JointReward:
         ]
         self.outputs = (prompts, selections, summaries)
         with torch.no_grad():
-            if self.env.similarity_mode == "maxsim":
+            if self.env.similarity_mode in {"maxsim", "segment_maxsim"}:
                 return self.env._maxsim_reward(td, actions, summaries)
             keys = [combine_key(selection, summary) for selection, summary in zip(selections, summaries)]
             left, right = self.env.encoder.encode_flat(keys, self.env.compute_device).split(len(rows))
@@ -215,7 +215,7 @@ class JointREINFORCE(KeySegmentREINFORCE):
         count = len(prompts) // 2
 
         def similarities(keys, extra=None):
-            if env.similarity_mode == "maxsim":
+            if env.similarity_mode in {"maxsim", "segment_maxsim"}:
                 return env._maxsim_reward(td, policy_out["actions"], extra).tolist()
             left, right = env.encoder.encode_flat(keys, env.compute_device).split(count)
             return (left * right).sum(dim=-1).tolist()

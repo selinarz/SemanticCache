@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import os
 import json
 import math
@@ -167,7 +168,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--similarity-mode",
-        choices=("concatenated_cosine", "maxsim"),
+        choices=("concatenated_cosine", "maxsim", "segment_maxsim"),
         default="concatenated_cosine",
         help=(
             "Reward similarity: cosine of re-encoded concatenated selections "
@@ -354,6 +355,7 @@ def parse_args() -> argparse.Namespace:
         "--entropy-weight", type=float, default=0.0,
         help="Entropy regularization coefficient; positive values discourage early policy collapse.",
     )
+    parser.add_argument("--selector-kl-weight", type=float, default=0.0)
     parser.add_argument("--patience", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--num-workers", type=int, default=0)
@@ -656,6 +658,12 @@ def main() -> None:
             )
         policy.selector.load_state_dict(selector_state, strict=True)
         print(f"Loaded selector initialization: {args.selector_init_checkpoint}")
+    if args.selector_kl_weight:
+        if not math.isfinite(args.selector_kl_weight) or args.selector_kl_weight < 0:
+            raise ValueError("Invalid selector KL weight")
+        if args.selector_mode != "keywords" or not (args.selector_init_checkpoint or args.resume_checkpoint):
+            raise ValueError("Selector KL requires keyword mode and SFT initialization or a KL resume checkpoint")
+        policy.sft_reference = copy.deepcopy(policy.selector).requires_grad_(False).eval()
     dynamic_anchor_draws = (
         args.dynamic_anchor_draws_per_epoch
         if args.dynamic_anchor_draws_per_epoch > 0
@@ -692,6 +700,7 @@ def main() -> None:
         contrastive_reward_weight=args.contrastive_reward_weight,
         contrastive_negative_margin=args.contrastive_negative_margin,
         entropy_weight=args.entropy_weight,
+        selector_kl_weight=args.selector_kl_weight,
         selection_example_limit=args.selection_example_limit,
         selection_example_every_n_epochs=args.selection_example_every_n_epochs,
         selection_example_log_path=selection_example_log,

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/env.sh"
 stage=$1
-case "$stage" in labels|sft|selector|joint) ;; *) exit 2;; esac
+case "$stage" in labels|sft|selector|selector_kl|joint) ;; *) exit 2;; esac
 exec 8>"$run/$stage.lock"
 flock -n 8 || exit 1
 test ! -e "$run/$stage.done" || { echo "Already finished $stage"; exit 0; }
@@ -76,14 +76,20 @@ test -s "$ckpt"
 
 
 ;;
-selector)
+selector|selector_kl)
 
+output="$run/rl"
+extra=()
+if [[ "$stage" == selector_kl ]]; then
+ output="$run/rl_kl0.02"
+ extra=(--selector-kl-weight 0.02)
+fi
 ckpt="$run/sft/best_validation_reward.ckpt"
 test -s "$ckpt"
-"$py" "$run/train_rl_hard.py" \
+PYTHONPATH="$code:$PYTHONPATH" "$py" "$run/train_rl_hard.py" \
   --prompt-catalog-id-overrides "$train" \
   --validation-jsonl "$run/validation_pairs_unique.jsonl" --embedding-model "$embed" \
-  --output-dir "$run/rl" --device cuda --selector-init-checkpoint "$ckpt" \
+  --output-dir "$output" --device cuda --selector-init-checkpoint "$ckpt" "${extra[@]}" \
   --selector-mode keywords --selector-architecture native_transformer --hidden-dim 256 --encoder-layers 2 --attention-heads 4 \
   --lr 1e-5 --gradient-clip-val 1 --precision 32-true --batch-size 16 --entropy-weight 0.0001 \
   --min-k 2 --max-k 4 --epochs 2000 --patience 2000 --seed 42 \

@@ -44,7 +44,7 @@ class KeySegmentEnv(RL4COEnvBase):
         self.max_k = int(max_k)
         self.min_k = max(1, int(min_k))
         self.similarity_mode = str(similarity_mode)
-        if self.similarity_mode not in {"concatenated_cosine", "maxsim"}:
+        if self.similarity_mode not in {"concatenated_cosine", "maxsim", "segment_maxsim"}:
             raise ValueError(f"Unsupported similarity_mode: {self.similarity_mode}")
         self.require_question_keyword = bool(require_question_keyword)
         self.append_api_question_keywords = bool(append_api_question_keywords)
@@ -246,7 +246,7 @@ class KeySegmentEnv(RL4COEnvBase):
         return self._get_reward(td, actions)
 
     def _get_reward(self, td: TensorDict, actions: torch.Tensor) -> torch.Tensor:
-        if self.similarity_mode == "maxsim":
+        if self.similarity_mode in {"maxsim", "segment_maxsim"}:
             return self._maxsim_reward(td, actions)
         rows = self._batch_rows(td)
         texts_a = [self.selected_text(row, actions[i], "a") for i, row in enumerate(rows)]
@@ -258,6 +258,19 @@ class KeySegmentEnv(RL4COEnvBase):
     def _maxsim_reward(self, td: TensorDict, actions: torch.Tensor, summaries=None) -> torch.Tensor:
         """Symmetric MaxSim over the individually selected segment vectors."""
         from keyword_maxsim import torch_maxsim
+        if getattr(self, "similarity_mode", None) == "segment_maxsim":
+            from segment_maxsim import grouped, score_groups
+            rows = self._batch_rows(td)
+            units = []
+            for side in ("a", "b"):
+                for row, action in zip(rows, actions.cpu()):
+                    indices = self._combined_selected_indices(row, action, side)
+                    words = getattr(row, f"segments_{side}")
+                    parts = grouped(row.metadata[f"prompt_{side}"], words, indices)
+                    if summaries is not None and summaries[len(units)].strip():
+                        parts.append(summaries[len(units)].strip())
+                    units.append(parts)
+            return score_groups(self.encoder, self.compute_device, units[:len(rows)], units[len(rows):])
         extra = None
         if summaries is not None:
             extra = self.encoder.encode_flat(summaries, self.compute_device).chunk(2)

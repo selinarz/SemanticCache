@@ -459,7 +459,7 @@ class KeySegmentSelectorEmbeddingEngine:
                 else "\n"
             )
         )
-        if self._similarity_mode not in {"concatenated_cosine", "maxsim"}:
+        if self._similarity_mode not in {"concatenated_cosine", "maxsim", "segment_maxsim"}:
             raise ValueError(f"Unsupported selector similarity mode: {self._similarity_mode}")
         self._cache = OrderedDict()
         self._selected_keywords = {}
@@ -508,7 +508,7 @@ class KeySegmentSelectorEmbeddingEngine:
         return embedding.tolist()
 
     def _encode_candidates(self, texts):
-        if self._similarity_mode == "maxsim":
+        if self._similarity_mode in {"maxsim", "segment_maxsim"}:
             return self._encode(texts, max_length=self._max_segment_length)
         return self._encode(texts)
 
@@ -650,6 +650,9 @@ class KeySegmentSelectorEmbeddingEngine:
             return cached
         details = self.get_selection_details(key)
         words = list(details.get("selected_keywords", []) or [])
+        if self._similarity_mode == "segment_maxsim" and details["all_segments"]:
+            from segment_maxsim import grouped
+            words = grouped(key, details["all_segments"], details["selected_indices"])
         if details.get("generated_summary", "").strip():
             words.append(details["generated_summary"])
         if words:
@@ -662,7 +665,7 @@ class KeySegmentSelectorEmbeddingEngine:
         return matrix
 
     def selector_similarity(self, query_prompt: str, candidate_prompt: str) -> float:
-        if self._similarity_mode == "maxsim":
+        if self._similarity_mode in {"maxsim", "segment_maxsim"}:
             query = self.get_selected_segment_embeddings(query_prompt)
             candidate = self.get_selected_segment_embeddings(candidate_prompt)
             pairwise = query @ candidate.T
@@ -675,7 +678,7 @@ class KeySegmentSelectorEmbeddingEngine:
 
     def get_selection_details(self, prompt: str) -> dict:
         key = str(prompt or "")
-        if self._similarity_mode == "maxsim":
+        if self._similarity_mode in {"maxsim", "segment_maxsim"}:
             if key not in self._selected_keywords:
                 self._select_keywords(key)
         else:
@@ -1239,7 +1242,7 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--selector-similarity-mode", "--similarity-mode",
-        choices=("concatenated_cosine", "maxsim"),
+        choices=("concatenated_cosine", "maxsim", "segment_maxsim"),
         default="concatenated_cosine",
         help="Selector rerank similarity; must match training (default: concatenated_cosine).",
     )

@@ -76,7 +76,8 @@ class Vectors:
 class Search:
     def __init__(self, rows, edges, encode, eta, seed, minimum, cap, required_field=None,
                  similarity_mode="concatenated_cosine"):
-        self.maxsim = similarity_mode == "maxsim"
+        self.grouped = similarity_mode == "segment_maxsim"
+        self.maxsim = self.grouped or similarity_mode == "maxsim"
         self.rows, self.edges, self.encode, self.eta = rows, edges, encode, eta
         self.minimum, self.cap = minimum, cap
         self.tokens = [r["segments"] for r in rows]
@@ -177,7 +178,11 @@ class Search:
         # Hold the other endpoints at their full-prompt embeddings for this pass.
         if self.maxsim:
             refs = [r['prompt'] for r in self.rows]
-            self.table = KeywordTable(self.tokens, self.encode, self.cap, refs)
+            if self.grouped:
+                from segment_maxsim import GroupTable
+                self.table = GroupTable(self.rows, self.encode, self.cap)
+            else:
+                self.table = KeywordTable(self.tokens, self.encode, self.cap, refs)
             self.v = np.full((len(refs), self.cap), -1, dtype=np.int64)
             self.v[:, 0] = [self.table.index[t] for t in refs]
         else:
@@ -262,7 +267,7 @@ def main():
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--min-keywords', type=int, default=1)
     p.add_argument('--max-keywords', type=int, default=4)
-    p.add_argument('--similarity-mode', choices=('concatenated_cosine', 'maxsim'),
+    p.add_argument('--similarity-mode', choices=('concatenated_cosine', 'maxsim', 'segment_maxsim'),
                    default='concatenated_cosine')
     args = p.parse_args()
     if not 1 <= args.min_keywords <= args.max_keywords or not 0 <= args.eta < float('inf'):

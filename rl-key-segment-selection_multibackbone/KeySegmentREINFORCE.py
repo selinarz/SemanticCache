@@ -31,6 +31,7 @@ class KeySegmentREINFORCE(REINFORCE):
         contrastive_reward_weight = float(kwargs.pop("contrastive_reward_weight", 0.0))
         contrastive_negative_margin = float(kwargs.pop("contrastive_negative_margin", 0.5))
         entropy_weight = float(kwargs.pop("entropy_weight", 0.0))
+        selector_kl_weight = float(kwargs.pop("selector_kl_weight", 0.0))
         selection_example_limit = int(kwargs.pop("selection_example_limit", 0))
         selection_example_every_n_epochs = int(kwargs.pop("selection_example_every_n_epochs", 1))
         selection_example_log_path = kwargs.pop("selection_example_log_path", None)
@@ -53,6 +54,7 @@ class KeySegmentREINFORCE(REINFORCE):
         self.contrastive_reward_weight = contrastive_reward_weight
         self.contrastive_negative_margin = contrastive_negative_margin
         self.entropy_weight = entropy_weight
+        self.selector_kl_weight = selector_kl_weight
         self.selection_example_limit = max(0, selection_example_limit)
         self.selection_example_every_n_epochs = max(1, selection_example_every_n_epochs)
         self.selection_example_log_path = (
@@ -605,6 +607,10 @@ class KeySegmentREINFORCE(REINFORCE):
                 + self.beta_cal_loss * bce_loss
                 - self.entropy_weight * entropy_mean
             )
+            if self.selector_kl_weight:
+                divergence = policy_out["selector_kl"].mean()
+                out["loss"] = out["loss"] + self.selector_kl_weight * divergence
+                self.log("train/selector_kl", divergence.detach(), on_step=True, on_epoch=True)
             out["bce"] = bce_loss.detach()
             out["entropy_regularization"] = entropy_mean.detach()
             out["reward_raw"] = policy_out["reward"].detach().mean()
