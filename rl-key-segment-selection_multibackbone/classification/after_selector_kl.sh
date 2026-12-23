@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export GPU=3 LABELS=bce MODE=concatenated_cosine ETA=0.003
-export GRID="6:0.03 6:0.04 6:0.05 6:0.06 6:0.08"
+export GRID="6:0.01 6:0.03 6:0.05 6:0.07 6:0.08"
 source "$(dirname "$0")/env.sh"
 exec 9>"$run/test_selector_kl.lock"
 flock -n 9 || exit 1

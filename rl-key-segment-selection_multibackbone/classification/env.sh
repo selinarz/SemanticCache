@@ -23,6 +23,17 @@ if [[ "${LABELS:-bce}" == mr ]]; then
  [[ "$mode" == concatenated_cosine ]] || exit 2
  run="$data/runs/mr"
 elif [[ "${LABELS:-bce}" != bce ]]; then exit 2; fi
+case "${PAIR_MODE:-0}" in
+  0) ;;
+  1)
+    [[ ${LABELS:-bce} == bce ]] || { echo "Pair mode requires BCE"; exit 2; }
+    data="$data/pairwise"
+    split="$data/input"
+    shared="$data/prepared"
+    run="$data/runs/${mode}_eta${eta}"
+    ;;
+  *) exit 2;;
+esac
 mkdir -p "$run/runtime" "$run/mpl"
 export TMPDIR="$run/runtime" TEMP="$run/runtime" TMP="$run/runtime" MPLCONFIGDIR="$run/mpl"
 export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=${GPU:-0}

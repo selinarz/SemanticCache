@@ -1,0 +1,103 @@
+stage=$1
+case "$stage" in labels|sft|selector|selector_kl|joint) ;; *) exit 2;; esac
+exec 8>"$run/$stage.lock"
+flock -n 8 || exit 1
+for input in train_segments validation_segments train_pairs validation_pairs; do
+ source_file="$shared/$input.jsonl"
+ test -s "$source_file"
+ if [[ $stage == labels && ! -e "$run/$input.jsonl" ]]; then cp "$source_file" "$run/"; fi
+ cmp "$source_file" "$run/$input.jsonl" || { echo "Changed input, use a new DATA_ROOT"; exit 1; }
+done
+test ! -e "$run/$stage.done" || { echo "Already finished $stage"; exit 0; }
+exec > >(tee -a "$run/$stage.log") 2>&1
+train="$run/train_specificity_labeled.jsonl"
+val="$run/validation_specificity_labeled.jsonl"
+if [[ $stage == sft ]]; then test -s "$run/labels.done"; fi
+if [[ $stage != labels && $stage != sft ]]; then test -s "$run/sft.done"; fi
+set -x
+case "$stage" in
+labels)
+for subset in validation train; do
+ "$py" "$kit/pair_run.py" labels "$run/${subset}_pairs.jsonl" --embedding-model "$embed" \
+   --input "$run/${subset}_segments.jsonl" --output "$run/${subset}_specificity_labeled.jsonl" \
+   --device "${PAIR_DEVICE:-cuda}" --batch-size 256 --similarity-mode "$mode" --eta "$eta" --min-keywords 2 --max-keywords 4 --seed 42
+done
+;;
+sft)
+
+"$py" "$code/train_key_segment_selector_teacher_forcing.py" \
+  --train-jsonl "$train" --validation-jsonl "$val" \
+  --validation-reward-pairs "$run/validation_pairs.jsonl" --similarity-mode "$mode" --reward-min-k 2 --reward-concat space \
+  --label-field llm_prompt_keyword_indices --embedding-model "$embed" --output-dir "$run/sft" \
+  --device "${PAIR_DEVICE:-cuda}" --epochs 200 --batch-size 32 --embedding-batch-size 256 --lr 1e-5 --weight-decay 1e-4 \
+  --gradient-clip 1 --hidden-dim 256 --encoder-layers 2 --attention-heads 4 --max-k 4 --patience 200 --seed 42
+ckpt="$run/sft/best_validation_reward.ckpt"
+test -s "$ckpt"
+
+;;
+selector|selector_kl)
+
+output="$run/rl"
+extra=()
+if [[ "$stage" == selector_kl ]]; then
+ output="$run/rl_kl0.02"
+ extra=(--selector-kl-weight 0.02)
+fi
+ckpt="$run/sft/best_validation_reward.ckpt"
+test -s "$ckpt"
+PYTHONPATH="$code:$PYTHONPATH" "$py" "$kit/pair_run.py" selector \
+  --train-jsonl "$run/train_pairs.jsonl" \
+  --validation-jsonl "$run/validation_pairs.jsonl" --embedding-model "$embed" \
+  --output-dir "$output" --device "${PAIR_DEVICE:-cuda}" --selector-init-checkpoint "$ckpt" "${extra[@]}" \
+  --selector-mode keywords --selector-architecture native_transformer --hidden-dim 256 --encoder-layers 2 --attention-heads 4 \
+  --lr 1e-5 --gradient-clip-val 1 --precision 32-true --batch-size 16 --entropy-weight 0.0001 \
+  --min-k 2 --max-k 4 --epochs 2000 --patience 2000 --seed 42 \
+  --selection-length-penalty 0 --generic-word-penalty 0 --selection-count-target-ratio 0 \
+  --early-stop-penalty 0 --no-filter-stopwords-on-load --similarity-mode "$mode" \
+  --space-concat-selected-keywords --dynamic-prompt-pair-sampling --dynamic-anchor-draws-per-epoch 1000 \
+  --num-workers 0 --max-segments-per-prompt 300
+
+;;
+joint)
+"$py" "$kit/pair_run.py" joint \
+  --selector-init-checkpoint "$run/sft/best_validation_reward.ckpt" \
+  --train-jsonl "$run/train_pairs.jsonl" \
+  --validation-jsonl "$run/validation_pairs.jsonl" \
+  --embedding-model "$embed" \
+  --summary-model "$bart" \
+  --summary-max-new-tokens 32 \
+  --summary-lr 1e-6 \
+  --summary-kl-weight 0.02 \
+  --summary-repeat-weight 0.1 \
+  --no-validation-comparisons \
+  --output-dir "$run/joint" \
+  --device "${PAIR_DEVICE:-cuda}" \
+  --precision bf16-mixed \
+  --selector-mode keywords \
+  --selector-architecture native_transformer \
+  --hidden-dim 256 \
+  --encoder-layers 2 \
+  --attention-heads 4 \
+  --batch-size 4 \
+  --lr 1e-5 \
+  --gradient-clip-val 1 \
+  --entropy-weight 0.0001 \
+  --min-k 2 \
+  --max-k 4 \
+  --epochs 2000 \
+  --patience 2000 \
+  --seed 42 \
+  --no-filter-stopwords-on-load \
+  --similarity-mode "$mode" \
+  --space-concat-selected-keywords \
+  --dynamic-prompt-pair-sampling \
+  --dynamic-anchor-draws-per-epoch 1000 \
+  --num-workers 0 \
+  --max-segments-per-prompt 300 \
+  --selection-length-penalty 0 \
+  --generic-word-penalty 0 \
+  --selection-count-target-ratio 0 \
+  --early-stop-penalty 0
+;;
+esac
+date -Is > "$run/$1.done"

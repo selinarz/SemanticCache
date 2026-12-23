@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/env.sh"
+if [[ ${PAIR_MODE:-0} == 1 ]]; then
+ [[ $1 == segment || $1 == pairs ]] || { echo "Use prepare.sh pairs"; exit 2; }
+ exec "$py" "$kit/pair_data.py" "$split" "$shared"
+fi
 case "$1" in
 download)
 cd "$data"

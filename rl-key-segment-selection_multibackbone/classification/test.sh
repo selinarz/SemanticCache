@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/env.sh"
+if [[ ${PAIR_MODE:-0} == 1 ]]; then source "$kit/pair_test.sh" "$@"; exit; fi
 dataset="$split/test_idset_only.parquet"
 test -s "$dataset"
 module=benchmarks.benchmark_ucloud
@@ -33,7 +34,7 @@ esac
 mkdir -p "$dest"
 out=$(mktemp -d "$dest/eval_XXXXXX")
 echo "Output: $out"
-for spec in ${GRID:-6:0.03 6:0.04 6:0.05 6:0.06 6:0.08}; do
+for spec in ${GRID:-6:0.01 6:0.03 6:0.05 6:0.07 6:0.08}; do
  ob=${spec%:*}
  delta=${spec#*:}
  dir="$out/ob${ob}_delta${delta}"

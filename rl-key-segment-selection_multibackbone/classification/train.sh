@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/env.sh"
+if [[ ${PAIR_MODE:-0} == 1 ]]; then source "$kit/pair_train.sh" "$@"; exit; fi
 stage=$1
 case "$stage" in labels|sft|selector|selector_kl|joint) ;; *) exit 2;; esac
 exec 8>"$run/$stage.lock"
