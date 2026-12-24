@@ -1,4 +1,5 @@
 !fingerprints.json
 !reference_pairs.json
 !reference_pools.json
-AGENT_HANDOFF_CLASSIFICATION.md
+!AGENT_HANDOFF_CLASSIFICATION.md
+!generator_3k_reference.json
