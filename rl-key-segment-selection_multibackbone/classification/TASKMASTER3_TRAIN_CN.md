@@ -141,3 +141,35 @@ export BALANCED_BCE=1 PAIR_MODE=1 PAIR_DEVICE=cuda LABELS=bce MODE=concatenated_
 bash test.sh base
 bash test.sh selector
 ```
+
+## 在另一台机器从头复现本次 Joint 的 SFT
+
+本次 AutoDL Joint 的启动日志记录了 `BALANCED_BCE=1`，并确认加载了下方的 `sft/best_validation_reward.ckpt`。50% 指自动生成关键词标签时，正例平均 BCE 和负例平均 BCE 各占 50%。SFT 用 teacher forcing 学这些标签。Joint 每次抽一个 anchor 配一正一负，每轮抽 1,000 次，共 2,000 对；负例采样的 hard 概率为 0.75。本次 Joint 使用普通 selector，未开启强制选择当前问题关键词的开关。
+
+用仓库版本 `97afe4e`，按第 2 节解压同一份数据到新目录，按第 3 节准备环境、spaCy 模型和相同的 BGE 权重。使用该提交自带的训练脚本即可。下面是原机路径，迁移时调整前三个路径和 GPU。DATA_ROOT 应指向新解压且没有旧训练产物的数据集目录，因为脚本会跳过已有完成标记的阶段。
+
+```bash
+set -eu
+export DATA_ROOT=/root/Multi-Turn-Semantic-Caching/tm3_all_2844_398_1960
+export PYTHON=/root/SemanticCache/vcahce/.venv/bin/python
+export BGE=/root/autodl-tmp/models/bge-base-en-v1.5
+export GPU=0 BALANCED_BCE=1
+# 原机将额外 Python 依赖放在这里；新机若已装入 Poetry 环境可跳过。
+export PYTHONPATH=/root/autodl-tmp/tm3-training/deps:${PYTHONPATH:-}
+cd /root/SemanticCache/rl-key-segment-selection_multibackbone/classification
+bash train_tm3.sh check
+bash train_tm3.sh prepare
+bash train_tm3.sh labels
+run="$DATA_ROOT/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce"
+(cd "$run" && sha256sum -c <<'HASHES'
+9ec7b519c1e279646c28e23e4daf6d9c131de6233427be0a17b015af47410c6c  train_specificity_labeled.jsonl
+30e1a8832fbbc502f812ddfe046d5c711a07a7d69519ca0da06a891e7b84333f  validation_specificity_labeled.jsonl
+HASHES
+)
+bash train_tm3.sh sft
+test -s "$run/sft/best_validation_reward.ckpt"
+```
+
+两项 SHA-256 校验对应原机实际使用的训练和验证标签。SFT 使用 2,844 条训练样本、398 条验证样本，batch size 32，embedding batch size 256，学习率 1e-5，weight decay 1e-4，梯度裁剪 1，200 epochs，patience 200，seed 42。Selector 隐层维度 256、2 层、4 个注意力头。标签选择 2–4 个关键词，η=0.003。验证 reward 用空格拼接关键词后计算 concatenated cosine。
+
+Joint 取验证 reward 最高的 SFT checkpoint。原机该文件的 SHA-256 为 `b894a2375d9f25b47297864f8cdb4f08d598b2cc632fd5c3ad4bc78e7a871554`，可用于校验复制的权重。跨机器重新训练可复用相同标签和超参数，GPU 与软件版本可能影响最终权重。
