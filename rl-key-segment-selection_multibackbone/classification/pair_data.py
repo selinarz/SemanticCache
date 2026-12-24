@@ -42,6 +42,10 @@ def read_split(root, split):
             edge = (int(label), row.get("negative_sampling") == "hard" and not label)
             if edges.setdefault((target, candidate), edge) != edge:
                 raise ValueError(f"{split} line {number}: conflicting duplicate pair")
+            # A mutual label is stored once. Both endpoints can anchor training.
+            if split != "test" and row.get("symmetric") is True:
+                if edges.setdefault((candidate, target), edge) != edge:
+                    raise ValueError(f"{split} line {number}: conflicting symmetric label")
     return states, edges
 
 
