@@ -7,6 +7,7 @@ export PYTHON=${PYTHON:-/root/venvs/tm3/bin/python}
 export GPU=${GPU:-0} PAIR_DEVICE=cuda PAIR_MODE=1 MODE=concatenated_cosine LABELS=bce ETA=0.003
 input="$DATA_ROOT/pairwise/input"
 run="$DATA_ROOT/pairwise/runs/${MODE}_eta${ETA}"
+if [[ ${BALANCED_BCE:-0} == 1 ]]; then run="${run}_balanced_bce"; fi
 printf 'DATA_ROOT=%s\nRUN=%s\n' "$DATA_ROOT" "$run"
 [[ -x "$PYTHON" ]] || { echo "Check PYTHON=$PYTHON"; exit 1; }
 [[ -s "$BGE/config.json" ]] || { echo "Check BGE=$BGE"; exit 1; }

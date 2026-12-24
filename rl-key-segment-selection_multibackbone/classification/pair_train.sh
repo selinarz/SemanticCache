@@ -17,8 +17,10 @@ if [[ $stage != labels && $stage != sft ]]; then test -s "$run/sft.done"; fi
 set -x
 case "$stage" in
 labels)
+balance_flags=()
+if [[ ${BALANCED_BCE:-0} == 1 ]]; then balance_flags=(--balanced-bce); fi
 for subset in validation train; do
- "$py" "$kit/pair_run.py" labels "$run/${subset}_pairs.jsonl" --embedding-model "$embed" \
+ "$py" "$kit/pair_run.py" labels "$run/${subset}_pairs.jsonl" --embedding-model "$embed" "${balance_flags[@]}" \
    --input "$run/${subset}_segments.jsonl" --output "$run/${subset}_specificity_labeled.jsonl" \
    --device "${PAIR_DEVICE:-cuda}" --batch-size 256 --similarity-mode "$mode" --eta "$eta" --min-keywords 2 --max-keywords 4 --seed 42
 done

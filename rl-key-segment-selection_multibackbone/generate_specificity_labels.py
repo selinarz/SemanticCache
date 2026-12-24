@@ -75,7 +75,13 @@ class Vectors:
 
 class Search:
     def __init__(self, rows, edges, encode, eta, seed, minimum, cap, required_field=None,
-                 similarity_mode="concatenated_cosine"):
+                 similarity_mode="concatenated_cosine", balanced_bce=False):
+        self.class_weights = None
+        if balanced_bce:
+            counts = np.bincount([label for _, _, label in edges], minlength=2)
+            if len(counts) != 2 or not counts.all():
+                raise ValueError("Balanced BCE requires positive and negative pairs")
+            self.class_weights = len(edges) / (2.0 * counts)
         self.grouped = similarity_mode == "segment_maxsim"
         self.maxsim = self.grouped or similarity_mode == "maxsim"
         self.rows, self.edges, self.encode, self.eta = rows, edges, encode, eta
@@ -135,7 +141,10 @@ class Search:
         ids, sign = self.adj[i]
         similarity = self.table.cross(v, self.v[ids]) if self.maxsim else v @ self.v[ids].T
         logits = 10.0 * (similarity - 0.5)
-        return np.logaddexp(0., logits * sign).sum(axis=-1) / self.scale
+        losses = np.logaddexp(0., logits * sign)
+        if self.class_weights is not None:
+            losses *= self.class_weights[(sign < 0).astype(int)]
+        return losses.sum(axis=-1) / self.scale
 
     def pick(self, i, local=False, force=False):
         opts = list(self.options(i, local))
@@ -207,6 +216,8 @@ class Search:
             s = np.concatenate([np.einsum('ij,ij->i', self.v[a], self.v[b])
                                 for a,b in zip(np.array_split(i,64),np.array_split(j,64))])
         loss = np.logaddexp(0., (1-2*y) * 10 * (s-.5))
+        if self.class_weights is not None:
+            loss *= self.class_weights[y]
         sizes = list(map(len, self.selected))
         return dict(bce=float(loss.mean()), regularized=float(loss.sum()/self.scale-self.eta*sum(sizes)),
                     positive=float(s[y==1].mean()), negative=float(s[y==0].mean()),
@@ -260,6 +271,7 @@ def main():
     for name in ['input','output','pools']:
         p.add_argument('--'+name, type=Path, required=name!='pools')
     p.add_argument('--embedding-model', required=True)
+    p.add_argument('--balanced-bce', action='store_true')
     p.add_argument('--required-indices-field', help='At least one selected index must belong to this list.')
     p.add_argument('--device', default='cuda')
     p.add_argument('--batch-size', type=int, default=256)
@@ -280,8 +292,11 @@ def main():
     print('rows', len(rows), 'edges',len(edges),'eta',args.eta,flush=True)
     state = Search(rows, edges, Vectors(args.embedding_model,args.device,args.batch_size),
                    args.eta,args.seed,args.min_keywords,args.max_keywords,args.required_indices_field,
-                   args.similarity_mode)
+                   args.similarity_mode, balanced_bce=args.balanced_bce)
     audit = dict(config=vars(args), edges=len(edges))
+    if state.class_weights is not None:
+        audit["weights_negative_positive"] = state.class_weights.tolist()
+        print("BCE weights [negative, positive]", state.class_weights, flush=True)
     state.initialize()
     audit['initial'] = state.stats()
     print('initial',audit['initial'],flush=True)

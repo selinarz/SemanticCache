@@ -31,6 +31,11 @@ case "${PAIR_MODE:-0}" in
     split="$data/input"
     shared="$data/prepared"
     run="$data/runs/${mode}_eta${eta}"
+    case "${BALANCED_BCE:-0}" in
+      0) ;;
+      1) run="${run}_balanced_bce" ;;
+      *) echo "BALANCED_BCE must be 0 or 1"; exit 2 ;;
+    esac
     ;;
   *) exit 2;;
 esac
