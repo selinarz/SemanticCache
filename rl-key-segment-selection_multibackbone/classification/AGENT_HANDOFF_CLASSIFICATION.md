@@ -1,5 +1,7 @@
 # 新服务器 Agent 交接｜SemBenchmarkClassification
 
+**Taskmaster-3 请直接看第 8.5 节**，包含无 ID_Set 的纯 Generator 和 Joint 训练命令。第 8.1–8.4 节只用于 Classification。
+
 **2026-12-25 更新**　复现纯 DistilBART 请先看第 1 节的路径，再直接执行第 8 节。第 2–7 节保留 2026-12-19 的 10k/200 实验，包含 Base、KeySelector 和 Selector + DistilBART。第 8 节使用独立的 3k/600 划分，无需伪标签或 SFT。运行前检查 GPU、tmux 和已有输出。
 
 ## 1. 服务器路径与环境
@@ -260,6 +262,69 @@ GPU=1 bash pure_generator.sh test
 | 0.08 | 53.00% | 4.05% | 92.35% | 20265 | 1678 |
 
 第 326 轮是当时按验证 reward 选出的快照。重新训练时 GPU、依赖或采样差异可能改变最佳轮次和结果。若需要核对历史数值，请使用该快照与相同的预训练模型文件。上文第 7 节旧划分的结果不能与此表直接比较。
+
+## 8.5 Taskmaster-3 无 ID_Set 训练（Pure Generator 与 Joint）
+
+本节独立执行。使用筛选版 `tm3_closed_2844_398`。训练 2,844 个请求、18,066 条无向边，验证 398 个请求、2,943 条无向边。测试 1,960 个请求，训练不读取测试标签。同步当前完整仓库，尤其是更新后的 `classification/train_tm3.sh` 和 `classification/train_pure_generator.py`。旧迁移包可能缺少 generator 和 joint 子命令。
+
+**标签与采样**　TM3 用 `state_id` 定位请求，按 `target_state_id`、`candidate_state_id` 和 `acceptable` 查已标配对。不能用状态 ID 相等判断答案可复用，也不做传递闭包。仅对标有 `symmetric=true` 的训练和验证记录展开反向边，分别得到 36,132 和 5,886 条有向记录。未知配对不采样。两条 RL 分支每轮抽 1,000 个 Anchor，每次从同一 Anchor 已标候选中各抽一正一负。难池来自 `negative_sampling=hard`，优先抽难池的概率由 `pairwise/hard_negative_probability.txt` 设置为 0.75。其他时候抽全部负例，因而实际难例占比可超过 75%。
+
+### 8.5.1 公共环境与预检
+
+每个新终端先执行本段。迁移时修改 WORK，若虚拟环境在其他目录则修改 PYTHON。数据包 `tm3_all_2844_398_1960.tar.gz` 解压在 `$WORK/Multi-Turn-Semantic-Caching/` 下。不要执行第 8.1 节的 `pure_generator.sh prepare`，该脚本固定使用 Classification 划分及 ID_Set。
+
+```bash
+export WORK=/data1/zhengzishan
+export KIT="$WORK/SemanticCache/rl-key-segment-selection_multibackbone/classification"
+export PYTHON="$WORK/vcahce/.venv/bin/python"
+export DATA_ROOT="$WORK/Multi-Turn-Semantic-Caching/tm3_closed_2844_398"
+export BGE="$WORK/models/bge-base-en-v1.5"
+export BART="$WORK/models/distilbart-cnn-12-6"
+export GPU=0 BALANCED_BCE=1
+cd "$KIT"
+test -s "$BART/config.json" && test -s "$BGE/config.json"
+nvidia-smi
+bash train_tm3.sh generator_check
+```
+
+预期输出含 `2844 2844 398 5886` 和 `Sampling check passed`。该检查验证配对加载和每个目标的正负采样，不加载模型训练。GPU 编号按本机空闲情况调整。
+
+### 8.5.2 纯 Generator
+
+```bash
+cd "$KIT"
+bash train_tm3.sh generator
+```
+
+入口直接用 `--reviewed-pairs` 读取 `$DATA_ROOT/pairwise/input` 中的 train 和 validation Parquet、配对 JSONL。完整 prompt 输入 DistilBART，仅将摘要交给冻结的 BGE，不用 Selector、分词候选、关键词伪标签或 SFT。无需先运行 prepare。2,000 轮，每微批 4 个目标，每 4 个微批累积更新，生成上限 32 tokens，生成器 LR 1e-6，校准器 LR 1e-5，参考模型 KL 权重 0.02，重复惩罚 0.1。验证按全部展开配对的平均负 BCE 选 best。BALANCED_BCE 不影响这个分支。
+
+输出在 `$DATA_ROOT/pairwise/runs/pure_generator/`，包含 generator.log、metrics.jsonl、validation_samples.jsonl、best.ckpt 和 last.ckpt。同一数据和配置下重跑 generator 自动读取 last.ckpt。更换数据或初始模型后另设 DATA_ROOT，避免复用旧状态。
+
+### 8.5.3 Joint（Selector + DistilBART）
+
+从原始数据开始运行下面整段。已有同一数据、η 和损失配置的完整 SFT 产物时，可直接执行最后的 joint 命令。不要用 all 代替，该入口默认训练的是 Selector。
+
+```bash
+cd "$KIT"
+bash train_tm3.sh check &&
+bash train_tm3.sh prepare &&
+bash train_tm3.sh labels &&
+bash train_tm3.sh sft &&
+bash train_tm3.sh joint
+```
+
+prepare 分词并展开配对。labels 用 η=0.003、K=2–4 做关键词搜索，BALANCED_BCE=1 将正、负两类平均 BCE 各加权 50%。SFT 训练 200 轮。Joint 从 `sft/best_validation_reward.ckpt` 初始化 Selector，从 BART 指定的预训练模型初始化生成器。无需先跑纯 Generator 或 Selector RL。训练时拼接关键词和摘要，再用冻结 BGE 编码。Joint 通过 pair_run.py 的 ReviewedSampler 采样，不能传 Classification 的目录标签覆盖参数或 ID_Set 难负例池。
+
+Joint 默认 2,000 轮、BF16 mixed、batch 4、Selector LR 1e-5、生成器 LR 1e-6、摘要上限 32 tokens、生成器 KL 0.02、重复惩罚 0.1。此处 KL 约束生成器。检查 summary_audit.jsonl 中的重复率和样例，避免只看准确率。
+
+```bash
+RUN="$DATA_ROOT/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce"
+tail -n 5 "$RUN/joint.log"
+tail -n 2 "$RUN/joint/epoch_metrics.jsonl"
+ls -lh "$RUN/joint/best.ckpt"
+```
+
+使用 BALANCED_BCE=0 时，Joint 对应路径去掉 `_balanced_bce` 后缀。已完成的阶段以 .done 标记跳过。Joint 包装脚本不自动从中断轮次恢复。两条分支可在不同 GPU 独立运行，单卡时顺序执行。第 8.3 节的 ID_Set 测试入口只适用于 Classification，TM3 的缓存回放需要有向测试标注。
 
 ## 9. 旧版 10k/200 实验脚本与参数
 

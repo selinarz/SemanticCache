@@ -18,30 +18,74 @@ def repeat(text):
     return 1 - len(set(grams)) / len(grams) if grams else 0.
 
 
+def reviewed_inputs(folder):
+    from pair_data import read_split
+    training, edges = read_split(folder, "train")
+    validation, validation_edges = read_split(folder, "validation")
+    if training.keys() & validation.keys():
+        raise ValueError("Overlapping train and validation states")
+    probability = float((folder.parent / "hard_negative_probability.txt").read_text())
+    if not 0 <= probability <= 1:
+        raise ValueError("Invalid hard negative probability")
+    choices = defaultdict(lambda: [[], [], []])
+    for (target, candidate), (label, difficult) in edges.items():
+        choices[target][label].append(candidate)
+        if difficult:
+            choices[target][2].append(candidate)
+    anchors = sorted(key for key, (negatives, positives, _) in choices.items() if positives and negatives)
+    if len(anchors) != len(training) or not validation_edges:
+        raise ValueError("Expected both labels for every TM3 anchor and nonempty validation pairs")
+    val = [dict(prompt_a=validation[left]["prompt"], prompt_b=validation[right]["prompt"], correct=label)
+           for (left,right),(label,_) in validation_edges.items()]
+    print("Reviewed pairs", len(edges), "hard probability", probability, "validation pairs", len(val))
+    return {key:row["prompt"] for key,row in training.items()}, anchors, choices, probability, val
+
+
+def draw_reviewed(key, choices, probability, rng):
+    negatives, positives, difficult = choices[key]
+    use_hard = bool(difficult) and rng.random() < probability
+    return rng.choice(positives), rng.choice(difficult if use_hard else negatives), use_hard
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ("data", "output", "generator", "embedding"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--reviewed-pairs", action="store_true")
+    parser.add_argument("--check-pairs", action="store_true")
     args = parser.parse_args()
+    if args.check_pairs and not args.reviewed_pairs:
+        parser.error("--check-pairs requires --reviewed-pairs")
     out = args.output
     out.mkdir(exist_ok=True, parents=True)
     rng = random.Random(42)
     torch.manual_seed(42)
     device = torch.device("cuda")
-    groups = defaultdict(list)
-    texts, ids = {}, {}
-    for line in (args.data / "train_segments.jsonl").open():
-        row = json.loads(line)
-        key = str(row["pair_index"])
-        texts[key], ids[key] = row["prompt"], str(row["ID_Set"])
-        groups[ids[key]].append(key)
-    pool = json.loads((args.data / "train_hard_negative_pools.json").read_text())
-    keys = list(texts)
-    hard = {k: [str(i) for i in pool[k] if str(i) in ids and ids[str(i)] != ids[k]] for k in keys}
-    anchors = sorted(k for k in keys if hard[k] and any(texts[i] != texts[k] for i in groups[ids[k]]))
-    val = [json.loads(line) for line in (args.data / "validation_pairs_unique.jsonl").open()]
+    if args.reviewed_pairs:
+        texts, anchors, choices, probability, val = reviewed_inputs(args.data)
+        keys = list(texts)
+    else:
+        groups = defaultdict(list)
+        texts, ids = {}, {}
+        for line in (args.data / "train_segments.jsonl").open():
+            row = json.loads(line)
+            key = str(row["pair_index"])
+            texts[key], ids[key] = row["prompt"], str(row["ID_Set"])
+            groups[ids[key]].append(key)
+        pool = json.loads((args.data / "train_hard_negative_pools.json").read_text())
+        keys = list(texts)
+        hard = {k: [str(i) for i in pool[k] if str(i) in ids and ids[str(i)] != ids[k]] for k in keys}
+        anchors = sorted(k for k in keys if hard[k] and any(texts[i] != texts[k] for i in groups[ids[k]]))
+        val = [json.loads(line) for line in (args.data / "validation_pairs_unique.jsonl").open()]
     prompts = list(dict.fromkeys(r["prompt_"+s] for r in val for s in "ab"))
     print("train, anchors, val prompts, pairs", len(keys), len(anchors), len(prompts), len(val))
+    if args.check_pairs:
+        for key in anchors:
+            positive, negative, _ = draw_reviewed(key, choices, probability, rng)
+            if positive not in choices[key][1] or negative not in choices[key][0]:
+                raise ValueError("Invalid reviewed pair")
+        print("Sampling check passed")
+        return
     policy = SummaryPolicy(str(args.generator), 32).to(device)
     ref = SummaryPolicy(str(args.generator), 32).model.requires_grad_(False).eval().to(device)
     encoder = FrozenSegmentEncoder(str(args.embedding)).to(device)
@@ -86,6 +130,11 @@ def main():
         for step in range(250):
             batch = []
             for a in rng.choices(anchors,k=4):
+                if args.reviewed_pairs:
+                    positive, negative, use_hard = draw_reviewed(a, choices, probability, rng)
+                    nhard += use_hard
+                    batch.extend([texts[a],texts[positive],texts[negative]])
+                    continue
                 p = rng.choice(groups[ids[a]])
                 while texts[p] == texts[a]:
                     p = rng.choice(groups[ids[a]])

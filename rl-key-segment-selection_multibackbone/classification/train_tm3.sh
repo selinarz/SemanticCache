@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 workspace=$(cd ../../.. && pwd)
 export DATA_ROOT=${DATA_ROOT:-$workspace/Multi-Turn-Semantic-Caching/tm3_closed_2844_398}
 export BGE=${BGE:-$workspace/models/bge-base-en-v1.5}
+export BART=${BART:-$workspace/models/distilbart-cnn-12-6}
 python_default="$workspace/venvs/tm3/bin/python"
 if [[ ! -x "$python_default" ]]; then python_default="$workspace/SemanticCache/vcahce/.venv/bin/python"; fi
 export PYTHON=${PYTHON:-$python_default}
@@ -66,6 +67,25 @@ PY
     echo "$run/rl/best.ckpt"
     ;;
   prepare) bash prepare.sh pairs ;;
+  generator|generator_check)
+    [[ -s "$BART/config.json" ]] || { echo "Check BART=$BART"; exit 1; }
+    source ./env.sh
+    out="$data/runs/pure_generator"
+    mkdir -p "$out"
+    options=()
+    if [[ $1 == generator_check ]]; then
+      options=(--check-pairs)
+    else
+      exec 9>"$out/train.lock"
+      flock -n 9 || { echo "Generator already running"; exit 1; }
+    fi
+    "$py" "$kit/train_pure_generator.py" --reviewed-pairs --data "$input" --output "$out" \
+      --generator "$bart" --embedding "$embed" "${options[@]}" 2>&1 | tee -a "$out/$1.log"
+    ;;
+  joint)
+    [[ -s "$BART/config.json" ]] || { echo "Check BART=$BART"; exit 1; }
+    [[ -s "$run/sft/best_validation_reward.ckpt" ]] || { echo "Run prepare, labels and sft first"; exit 1; }
+    bash train.sh joint ;;
   labels|sft|selector|selector_kl) bash train.sh "$1" ;;
-  *) echo 'usage: bash train_tm3.sh [check|all|prepare|labels|sft|selector|selector_kl]'; exit 2 ;;
+  *) echo 'usage: bash train_tm3.sh [check|all|prepare|labels|sft|selector|selector_kl|generator_check|generator|joint]'; exit 2 ;;
 esac
