@@ -1,0 +1,135 @@
+--- a/key_segment_utils.py
++++ b/key_segment_utils.py
+@@ -56,24 +56,7 @@
+     return text
+ 
+ 
+-def question_segment_flags(segments: list[str], prompt: str) -> list[bool]:
+-    """Mark candidates whose lexical text occurs in the current-question part.
+-
+-    The segmented JSONL already contains de-duplicated candidates but retains
+-    the original prompt in metadata.  A candidate appearing in both history
+-    and question is considered a question candidate, which is exactly what the
+-    hard selection constraint needs.
+-    """
+-    text = str(prompt or "")
+-    matches = list(CURRENT_QUESTION_RE.finditer(text))
+-    question = text[matches[-1].end():] if matches else text
+-    question_folded = question.casefold()
+-    return [
+-        bool(str(segment).strip())
+-        and str(segment).strip().casefold() in question_folded
+-        for segment in segments
+-    ]
+-
++from question_candidates import flags as question_segment_flags
+ 
+ def api_question_keyword_indices(
+     row: SegmentPair, side: str, segments: list[str]
+--- a/model.py
++++ b/model.py
+@@ -296,15 +296,8 @@
+         # candidate so min_k=2 also works for a two-token prompt.
+         base_max_steps = min(max_k if max_k is not None and max_k > 0 else count, count)
+         base_max_steps = max(1, base_max_steps)
+-        # The question constraint gets one supplemental action slot. It is
+-        # usable only when the normal max-k selections contain no question
+-        # segment; otherwise the policy is forced to STOP at the normal limit.
+-        allow_supplemental_step = bool(
+-            require_one_from_mask
+-            and max_k is not None
+-            and max_k > 0
+-            and base_max_steps < count
+-        )
++        # Enforce coverage within the original K budget.
++        allow_supplemental_step = False
+         max_steps = min(
+             base_max_steps + int(allow_supplemental_step), count
+         )
+@@ -396,6 +389,8 @@
+         indices = torch.stack(chosen, 1)
+         selected = embeddings.gather(1, indices.unsqueeze(-1).expand(-1, -1, dim))
+         selected_mask = selected_valid
++        if require_one_from_mask and not (required_mask.gather(1, indices) & selected_mask).any(1).all():
++            raise ValueError("Missing current-question selection")
+         return Selection(
+             indices=indices,
+             selected=selected,
+--- a/train_key_segment_selector_teacher_forcing.py
++++ b/train_key_segment_selector_teacher_forcing.py
+@@ -402,11 +402,20 @@
+     selected_vectors = {}
+     separator = {"space": " ", "direct": "", "newline": "\n"}[args.reward_concat]
+     for batch in loader:
++        qmask = None
++        if args.require_question_keyword:
++            qmask = torch.zeros_like(batch["valid_mask"])
++            for i, example in enumerate(batch["examples"]):
++                flags = question_segment_flags(example.segments, example.prompt)
++                assert example.prompt and any(flags)
++                qmask[i,:len(flags)] = torch.tensor(flags)
++            qmask = qmask.to(device)
+         selection = policy.select(
+             batch["embeddings"].to(device),
+             batch["valid_mask"].to(device),
+             max_k=max_k,
+             min_k=args.reward_min_k,
++            required_mask=qmask, require_one_from_mask=args.require_question_keyword,
+             greedy=True,
+         )
+         if args.similarity_mode == "segment_maxsim":
+@@ -428,7 +437,7 @@
+             batch["examples"], selection.indices.tolist(), selection.selected_mask.tolist()
+         ):
+             positions = sorted({index for index, chosen in zip(indices, mask) if chosen})
+-            selected_texts[example.segments] = separator.join(
++            selected_texts[example.key if args.require_question_keyword else example.segments] = separator.join(
+                 example.segments[index] for index in positions or [0]
+             )
+ 
+@@ -466,7 +475,7 @@
+             vectors.update(zip(chunk, encoder.encode_flat(chunk, device)))
+         embeddings = {segments: vectors[text] for segments, text in selected_texts.items()}
+         similarity = torch.stack([
+-            (embeddings[tuple(pair.segments_a)] * embeddings[tuple(pair.segments_b)]).sum()
++            (embeddings[prompt_key(pair,"a") if args.require_question_keyword else tuple(pair.segments_a)] * embeddings[prompt_key(pair,"b") if args.require_question_keyword else tuple(pair.segments_b)]).sum()
+             for pair in pairs
+         ])
+     labels = similarity.new_tensor([pair.correct for pair in pairs])
+@@ -604,7 +613,7 @@
+         KeywordExample(key=str(index), prompt="", segments=segments, gold_indices=())
+         for index, segments in enumerate(reward_segments)
+     ]
+-    if args.similarity_mode == "segment_maxsim":
++    if args.require_question_keyword or args.similarity_mode == "segment_maxsim":
+         reward_examples = list({
+             prompt_key(pair, side): KeywordExample(
+                 prompt_key(pair, side), side_value(pair.metadata, "prompt", side),
+--- a/classification/pair_train.sh
++++ b/classification/pair_train.sh
+@@ -22,14 +22,14 @@
+ for subset in validation train; do
+  "$py" "$kit/pair_run.py" labels "$run/${subset}_pairs.jsonl" --embedding-model "$embed" "${balance_flags[@]}" \
+    --input "$run/${subset}_segments.jsonl" --output "$run/${subset}_specificity_labeled.jsonl" \
+-   --device "${PAIR_DEVICE:-cuda}" --batch-size 256 --similarity-mode "$mode" --eta "$eta" --min-keywords 2 --max-keywords 4 --seed 42
++   --device "${PAIR_DEVICE:-cuda}" --batch-size 256 --similarity-mode "$mode" --eta "$eta" --required-indices-field question_indices --min-keywords 2 --max-keywords 4 --seed 42
+ done
+ ;;
+ sft)
+ 
+ "$py" "$code/train_key_segment_selector_teacher_forcing.py" \
+   --train-jsonl "$train" --validation-jsonl "$val" \
+-  --validation-reward-pairs "$run/validation_pairs.jsonl" --similarity-mode "$mode" --reward-min-k 2 --reward-concat space \
++  --validation-reward-pairs "$run/validation_pairs.jsonl" --similarity-mode "$mode" --require-question-keyword --reward-min-k 2 --reward-concat space \
+   --label-field llm_prompt_keyword_indices --embedding-model "$embed" --output-dir "$run/sft" \
+   --device "${PAIR_DEVICE:-cuda}" --epochs 200 --batch-size 32 --embedding-batch-size 256 --lr 1e-5 --weight-decay 1e-4 \
+   --gradient-clip 1 --hidden-dim 256 --encoder-layers 2 --attention-heads 4 --max-k 4 --patience 200 --seed 42
+@@ -53,7 +53,7 @@
+   --output-dir "$output" --device "${PAIR_DEVICE:-cuda}" --selector-init-checkpoint "$ckpt" "${extra[@]}" \
+   --selector-mode keywords --selector-architecture native_transformer --hidden-dim 256 --encoder-layers 2 --attention-heads 4 \
+   --lr 1e-5 --gradient-clip-val 1 --precision 32-true --batch-size 16 --entropy-weight 0.0001 \
+-  --min-k 2 --max-k 4 --epochs 2000 --patience 2000 --seed 42 \
++  --require-question-keyword --min-k 2 --max-k 4 --epochs 2000 --patience 2000 --seed 42 \
+   --selection-length-penalty 0 --generic-word-penalty 0 --selection-count-target-ratio 0 \
+   --early-stop-penalty 0 --no-filter-stopwords-on-load --similarity-mode "$mode" \
+   --space-concat-selected-keywords --dynamic-prompt-pair-sampling --dynamic-anchor-draws-per-epoch 1000 \
