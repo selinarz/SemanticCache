@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-export DATA_ROOT=${DATA_ROOT:-/root/Multi-Turn-Semantic-Caching/pair_pilot/tm3_closed3000/sol_3k600/95e7b62b046efe94}
-export BGE=${BGE:-/root/models/bge-base-en-v1.5}
-export PYTHON=${PYTHON:-/root/venvs/tm3/bin/python}
+workspace=$(cd ../../.. && pwd)
+export DATA_ROOT=${DATA_ROOT:-$workspace/Multi-Turn-Semantic-Caching/tm3_closed_2844_398}
+export BGE=${BGE:-$workspace/models/bge-base-en-v1.5}
+python_default="$workspace/venvs/tm3/bin/python"
+if [[ ! -x "$python_default" ]]; then python_default="$workspace/SemanticCache/vcahce/.venv/bin/python"; fi
+export PYTHON=${PYTHON:-$python_default}
+export BALANCED_BCE=${BALANCED_BCE:-1}
+[[ "$BALANCED_BCE" =~ ^[01]$ ]] || { echo "BALANCED_BCE must be 0 or 1"; exit 2; }
+export PYTHONDONTWRITEBYTECODE=1
 export GPU=${GPU:-0} PAIR_DEVICE=cuda PAIR_MODE=1 MODE=concatenated_cosine LABELS=bce ETA=0.003
 input="$DATA_ROOT/pairwise/input"
 run="$DATA_ROOT/pairwise/runs/${MODE}_eta${ETA}"
 if [[ ${BALANCED_BCE:-0} == 1 ]]; then run="${run}_balanced_bce"; fi
 printf 'DATA_ROOT=%s\nRUN=%s\n' "$DATA_ROOT" "$run"
+echo "BALANCED_BCE=$BALANCED_BCE"
 [[ -x "$PYTHON" ]] || { echo "Check PYTHON=$PYTHON"; exit 1; }
 [[ -s "$BGE/config.json" ]] || { echo "Check BGE=$BGE"; exit 1; }
 case ${1:-all} in
@@ -36,6 +43,10 @@ for split in ('train','validation'):
     candidates={b for a,b in edges if a in anchors}
     print(split,'states',len(states),'unique_pairs',len(raw),'anchors',len(anchors),
           'candidates',len(candidates),'equal',anchors==candidates,'hard_pairs',sum(h for y,h in edges.values())//2)
+    if root.parent.parent.name == "tm3_closed_2844_398":
+        expected = {"train": (2844,18066), "validation": (398,2943)}
+        assert (len(states),len(raw)) == expected[split], "Unexpected dataset size"
+        assert anchors == candidates == set(states), "Incomplete anchor coverage"
     assert pos and neg and (split!='train' or anchors)
 PY
     ( source ./env.sh

@@ -1,6 +1,6 @@
 # Taskmaster-3 双向复用配对训练指南
 
-适用于新服务器上的 `/root/Multi-Turn-Semantic-Caching` 和 `/root/SemanticCache`。使用 Bash，单卡训练英文 BGE 关键片段选择器。训练集 3,000 个状态，验证集 600 个状态。本文使用当前双向标注实验目录 `95e7b62b046efe94`。训练无需 GreatRouter、API Key 或额外付费判定。
+默认使用 tm3_closed_2844_398，训练 2,844 条、验证 398 条、测试 1,960 条。训练和验证分别使用 18,066 和 2,943 条无向配对。仅 train_tm3.sh 默认开启 BALANCED_BCE=1。关键词搜索保留全部配对，分别计算正例和负例的平均 BCE，再各占一半。SFT 学习每条请求的关键词，RL 维持每次一正一负。
 
 ## 1. 环境与文件已准备好时直接运行
 
@@ -14,7 +14,7 @@ tmux new -s tm3-train
 
 ```bash
 cd /root/SemanticCache/rl-key-segment-selection_multibackbone/classification
-export DATA_ROOT=/root/Multi-Turn-Semantic-Caching/pair_pilot/tm3_closed3000/sol_3k600/95e7b62b046efe94
+export DATA_ROOT=/root/Multi-Turn-Semantic-Caching/tm3_closed_2844_398
 export PYTHON=/root/venvs/tm3/bin/python
 export BGE=/root/models/bge-base-en-v1.5
 export GPU=0
@@ -23,35 +23,17 @@ bash train_tm3.sh all
 
 `all` 依次执行环境和数据检查、分词及配对准备、BCE 关键词伪标签生成、200 轮 SFT、2,000 轮 RL。任一步失败都会停止。按 Ctrl+B 再按 D 离开，之后用 `tmux attach -t tm3-train` 返回。只检查时执行 `bash train_tm3.sh check`。
 
-## 2. 在原服务器冻结最终数据
+## 2. 导入筛选后的数据
 
-等待标注进程结束并释放锁，再执行一次导出。运行中的任务会定期写文件，复制时不要混用不同时间点的训练和验证文件。导出不发送标注请求。使用本次标注时相同的模型、接口和规则，确认输出目录仍是 `95e7b62b046efe94`。
-
-```bash
-cd /data1/zhengzishan/Multi-Turn-Semantic-Caching/pair_pilot/tm3_closed3000/sol_3k600
-SOL_BASE_URL=https://endpoint.greatrouter.com bash run.sh export
-```
-
-如果已经复制了完整项目，只需要核对以下文件在新服务器存在。也可在原服务器单独打包导出结果，保留路径结构。
+在新机 /root 下首次导入时执行以下命令。
 
 ```bash
-(
-set -e
-cd /data1/zhengzishan/Multi-Turn-Semantic-Caching
-P=pair_pilot/tm3_closed3000/sol_3k600/95e7b62b046efe94/pairwise
-tar -czf "$HOME/tm3-input.tar.gz" "$P/input" "$P/hard_negative_probability.txt"
-cd "$HOME"
-sha256sum tm3-input.tar.gz > tm3-input.tar.gz.sha256
-)
+sha256sum -c tm3_all_2844_398_1960.tar.gz.sha256
+mkdir -p Multi-Turn-Semantic-Caching
+tar -xzkf tm3_all_2844_398_1960.tar.gz -C Multi-Turn-Semantic-Caching
 ```
 
-把两个文件传到新服务器的 `/root` 后执行。仅在首次导入时解压，已有实验需要换一份独立的 DATA_ROOT 来保存新数据。
-
-```bash
-cd /root
-mkdir -p /root/Multi-Turn-Semantic-Caching
-sha256sum -c tm3-input.tar.gz.sha256 && tar -xzf tm3-input.tar.gz -C /root/Multi-Turn-Semantic-Caching
-```
+本机在 /data1/zhengzishan/SemanticCache/rl-key-segment-selection_multibackbone/classification 下直接运行 bash train_tm3.sh check 即可。脚本按仓库位置推断数据、模型和 Python 路径。用 BALANCED_BCE=0 bash train_tm3.sh all 可跑旧损失，对照组输出目录去掉 _balanced_bce 后缀。
 
 训练需要的目录结构如下。若改用扁平布局，将 `DATA_ROOT` 设置成直接包含 `pairwise` 的那一级即可。脚本自动追加 `pairwise/input`。
 
@@ -72,7 +54,7 @@ $DATA_ROOT/
 
 ## 3. 同步训练代码、模型与环境
 
-若已迁移完整代码但缺少本次新增文件，将随附的 `tm3-training-kit.tar.gz` 传到新机，进入 `/root/SemanticCache/rl-key-segment-selection_multibackbone/classification` 后执行 `tar -xzf /root/tm3-training-kit.tar.gz`。包内含本说明、启动脚本和当前版 `pair_data.py`，会覆盖同名文件，若另有修改请先备份。
+将 tm3-training-kit-balanced.tar.gz 解压到已有项目的 rl-key-segment-selection_multibackbone 目录。包内含 classification 子目录及同级的 generate_specificity_labels.py。覆盖前请保存本机改动。
 
 复制当前工作区中的 `SemanticCache/rl-key-segment-selection_multibackbone` 和 `SemanticCache/vcahce`，目录名确实是 `vcahce`。尤其要带上 `classification/train_tm3.sh` 和带双向读取改动的 `classification/pair_data.py`。仅拉取旧 Git 提交可能漏掉这两个本地文件。旧服务器的 `vcahce/.venv` 是绝对路径软链接，迁移时排除它。
 
@@ -101,7 +83,7 @@ bash train_tm3.sh check
 `check` 输出每组的状态数、唯一标注对数、具备正负例的 Anchor 数、这些 Anchor 能用的 Candidate 数、两者集合是否相等以及难负例对数。它也检查训练与验证对话隔离、双向展开、难负例配置及 GPU。最终训练以标签生成完成后的实际数值为准。
 
 - 原始 JSONL 的 `symmetric=true` 表示 AB 和 BA 共用一个标签。训练和验证在准备阶段展开为两个方向，每个端点都有机会成为 Anchor。Unknown 已在导出时跳过。
-- `equal=False` 时仍可按当前代码训练。RL 只从至少有 1 正 1 负的 Anchor 中抽样，Candidate 可以来自其余有标签的状态。BCE 和 SFT 仍使用有标签边涉及的状态。这个流程不自动裁剪成 Anchor 与 Candidate 完全相同的子集。若实验要求严格相等，先停止在 check 阶段，补齐或另行递归筛选，再用新 DATA_ROOT 训练。
+- 默认数据集要求所有状态都具有正负例，Anchor 和 Candidate 必须覆盖全部状态。
 - 补标阶段的 80/20 只控制候选搜索方向。RL 每次抽一个正例和一个负例，有难负例时以 0.75 概率优先从难负例池抽，其余从全部负例抽。实际难负例占比可能超过 75%。8 正 8 负是补标目标，不是训练门槛。
 - 训练过程不使用测试集。测试回放可能遇到缺标，不能把缺标直接视为负例。
 
@@ -120,7 +102,7 @@ bash train_tm3.sh selector
 对应的原仓库命令如下。直接执行时务必设置 `PAIR_MODE=1`，并沿用第 1 节中的 DATA_ROOT、PYTHON、BGE 和 GPU。
 
 ```bash
-export PAIR_MODE=1 PAIR_DEVICE=cuda LABELS=bce MODE=concatenated_cosine ETA=0.003
+export BALANCED_BCE=1 PAIR_MODE=1 PAIR_DEVICE=cuda LABELS=bce MODE=concatenated_cosine ETA=0.003
 bash prepare.sh pairs &&
 bash train.sh labels &&
 bash train.sh sft &&
@@ -138,7 +120,7 @@ bash train.sh selector
 ## 6. 查看结果和恢复
 
 ```bash
-RUN="$DATA_ROOT/pairwise/runs/concatenated_cosine_eta0.003"
+RUN="$DATA_ROOT/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce"
 ls -lh "$RUN"
 tail -f "$RUN/selector.log"
 ```
@@ -155,7 +137,7 @@ RL 开始后应出现 `pair_hard_probability=0.75`。其他阶段查看 `labels.
 
 ```bash
 cd /root/SemanticCache/rl-key-segment-selection_multibackbone/classification
-export PAIR_MODE=1 PAIR_DEVICE=cuda LABELS=bce MODE=concatenated_cosine ETA=0.003
-GRID=6:0.05 bash test.sh base
-GRID=6:0.05 bash test.sh selector
+export BALANCED_BCE=1 PAIR_MODE=1 PAIR_DEVICE=cuda LABELS=bce MODE=concatenated_cosine ETA=0.003
+bash test.sh base
+bash test.sh selector
 ```
