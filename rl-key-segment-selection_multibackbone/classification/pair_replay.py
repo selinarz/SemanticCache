@@ -150,7 +150,9 @@ def main():
     np.random.seed(args.seed)
     bench.torch.manual_seed(args.seed)
     inner = bench.BGEEmbeddingEngine(embedding_model=bench.BGEEmbeddingModel(device=args.device))
-    if stage == "base":
+    if stage == "base_full_prompt":
+        engine = inner
+    elif stage == "base":
         engine = ucloud.UCloudQDocTimedEmbeddingEngine(inner, question_weight=args.question_weight,
                                                        joint_question_history=True)
     elif stage == "generator":

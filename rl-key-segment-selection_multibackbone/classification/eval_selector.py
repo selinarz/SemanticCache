@@ -9,20 +9,22 @@ import tempfile
 
 # ---------- 配置区 ----------
 TASK = "tm3"  # "tm3" 或 "classification"（带 ID_Set）
-MODEL = "selector"  # "selector" 或 "generator"（纯 DistilBART）
-CHECKPOINT = Path("/root/autodl-tmp/tm3_online_BnwOWK/selector_kl.ckpt")
-GENERATOR_CHECKPOINT = Path("/root/Multi-Turn-Semantic-Caching/tm3_all_2844_398_1960/pairwise/runs/pure_generator/best.ckpt")
-BART = Path("/root/autodl-tmp/models/distilbart-cnn-12-6")
-MAX_NEW_TOKENS = 32  # Generator 生成长度，MIN_K、MAX_K 和 REQUIRE_QUESTION 只用于 Selector
-BGE = Path("/root/autodl-tmp/models/bge-base-en-v1.5")
+MODEL = "joint"  # "base"、"selector"、"generator" 或 "joint"
+CHECKPOINT = None  # MODEL="selector" 时填写纯 Selector 权重路径
+TM3_ROOT = Path("/data1/zhengzishan/taskmaster3")
+GENERATOR_CHECKPOINT = TM3_ROOT / "tm3_online_best_ZW3ffe/generator.ckpt"  # Epoch 198，已完成的 TM3 测试使用的快照
+JOINT_CHECKPOINT = TM3_ROOT / "tm3_online_best_ZW3ffe/joint.ckpt"  # Epoch 106
+BART = Path("/data1/zhengzishan/models/distilbart-cnn-12-6")
+MAX_NEW_TOKENS = 32  # 纯 Generator 的生成上限。Joint 从 checkpoint 读取
+BGE = Path("/data2/zhengzishan/models/bge-base-en-v1.5")
 # TM3 的同目录需有同名的 *_pairs.jsonl，例如 test_pairs.jsonl。
-DATASET = Path("/root/Multi-Turn-Semantic-Caching/tm3_all_2844_398_1960/pairwise/input/test.parquet")
+DATASET = TM3_ROOT / "pairwise/input/test.parquet"
 # Classification 示例：同时修改 TASK、CHECKPOINT 和 DATASET
 # DATASET = Path("/root/autodl-tmp/SemBenchmarkClassification/3k600/split_train3000_val600_seed42/test_idset_only.parquet")
-OUTPUT = Path("/root/autodl-tmp/selector_eval")
+OUTPUT = TM3_ROOT / "selector_eval"
 
 OBSERVATIONS = [4,6]  # 例如 [4, 6]
-DELTAS = [0.08]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
+DELTAS = [0.08,0.1]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
 PAIRS = []          # 只跑指定组合时填写 [(4, 0.08), (6, 0.05)]，优先于两个列表
 MIN_K, MAX_K = 2, 4
 TOP_K = 30
@@ -30,7 +32,7 @@ REQUIRE_QUESTION = False
 GPU = 0
 MAX_SAMPLES = None  # None 跑全部，填 100 可先试跑
 JUDGE = "missing"   # TM3：missing 缺标时调用付费 Judge，off 只查本地标签
-JUDGE_CONFIG = Path("/root/config.json")  # 文件内含 API_KEY，也可设置 GR_API_KEY
+JUDGE_CONFIG = Path("/data1/zhengzishan/config.json")  # 文件内含 API_KEY，也可设置 GR_API_KEY
 # ---------- 配置结束 ----------
 
 HERE = Path(__file__).resolve().parent
@@ -50,13 +52,20 @@ def main():
         checkpoint = GENERATOR_CHECKPOINT
         if MAX_NEW_TOKENS < 1 or not (BART / "config.json").is_file():
             raise ValueError("检查 BART 模型目录和 MAX_NEW_TOKENS")
-    elif MODEL == "selector":
-        checkpoint = CHECKPOINT
+    elif MODEL in ("selector", "joint"):
+        checkpoint = JOINT_CHECKPOINT if MODEL == "joint" else CHECKPOINT
+        if checkpoint is None:
+            raise ValueError("请设置纯 Selector 的 CHECKPOINT")
         if not 1 <= MIN_K <= MAX_K:
             raise ValueError("检查 MIN_K 和 MAX_K")
+    elif MODEL == "base":
+        checkpoint = None
     else:
-        raise ValueError("MODEL 应为 selector 或 generator")
-    for path in (checkpoint, DATASET, BGE / "config.json"):
+        raise ValueError("MODEL 应为 base、selector、generator 或 joint")
+    paths = [DATASET, BGE / "config.json"]
+    if checkpoint is not None:
+        paths.append(checkpoint)
+    for path in paths:
         if not path.is_file():
             raise FileNotFoundError(path)
 
@@ -67,19 +76,22 @@ def main():
         pairs_file = DATASET.with_name(f"{DATASET.stem}_pairs.jsonl")
         if not pairs_file.is_file():
             raise FileNotFoundError(pairs_file)
-        entry = [str(HERE / "pair_replay.py"), MODEL]
+        entry = [str(HERE / "pair_replay.py"), "base_full_prompt" if MODEL == "base" else MODEL]
         env.update(TM3_ONLINE=JUDGE, TM3_PLOTS="1")
         if JUDGE != "off" and not env.get("GR_API_KEY"):
             env["TM3_CONFIG"] = str(JUDGE_CONFIG.resolve())
     elif MODEL == "generator":
         entry = [str(HERE / "benchmark_pure_generator.py"), "--shuffle"]
+    elif MODEL == "joint":
+        entry = ["-m", "benchmarks.benchmark_generation_augmented_selector", "--shuffle"]
     else:
         entry = ["-m", "benchmarks.benchmark_ucloud", "--shuffle"]
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
     batch = Path(tempfile.mkdtemp(prefix="eval_", dir=OUTPUT.resolve()))
     model = batch / f"{MODEL}.ckpt"
-    shutil.copyfile(checkpoint, model)
+    if checkpoint is not None:
+        shutil.copyfile(checkpoint, model)
     print(f"本次结果目录 {batch}", flush=True)
     python = str(PYTHON) if PYTHON.exists() else sys.executable
     command = [python, *entry,
@@ -90,7 +102,7 @@ def main():
     if MODEL == "generator":
         command.extend(["--key-generator-checkpoint", str(model), "--key-generator-model", str(BART.resolve()),
                         "--key-generator-max-new-tokens", str(MAX_NEW_TOKENS)])
-    else:
+    elif MODEL in ("selector", "joint"):
         command.extend(["--key-selector-checkpoint", str(model),
                         "--key-selector-min-k", str(MIN_K), "--key-selector-max-k", str(MAX_K),
                         "--selector-filter-profile", "classification",
