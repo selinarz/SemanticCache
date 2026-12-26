@@ -3,6 +3,8 @@ import json
 import os
 import random
 import sys
+from itertools import islice
+from time import perf_counter
 from unittest.mock import patch
 
 from pair_data import read_split
@@ -44,17 +46,21 @@ class Feedback:
 def replay(cache, engine, states, feedback, args):
     policy = cache.vcache_policy
     rerank = bool(args.key_selector_checkpoint or getattr(args, "key_generator_checkpoint", None))
+    plot = os.getenv("TM3_PLOTS") == "1"
+    timings = []
     hits = correct_hits = comparisons = 0
     with (args.output_dir / "decisions.jsonl").open("w") as log:
         for index, (target, row) in enumerate(states.items()):
             prompt = row["prompt"]
             if feedback.online and feedback.online.mode == "generate":
                 row["response"] = feedback.online.side(target)["answer"]
+            start = perf_counter()
             candidates = policy.cache.get_knn(prompt=prompt, k=args.selector_rerank_top_k if rerank else 1)
             if candidates and rerank:
                 scores = [(engine.selector_similarity(prompt, policy.cache.get_metadata(embedding_id=handle).prompt),
                            handle) for score, handle in candidates]
                 candidates = [max(scores, key=lambda item: item[0])]
+            retrieval = perf_counter() - start
             candidate = acceptable = None
             if candidates:
                 handle = policy.cache.get_metadata(embedding_id=candidates[0][1]).id_set
@@ -62,8 +68,15 @@ def replay(cache, engine, states, feedback, args):
                 candidate = feedback.keys[handle]
                 comparisons += 1
             cache.vcache_config.inference_engine.set_next_response(str(row["response"]))
+            if plot:
+                start = perf_counter()
+                cache.vcache_config.inference_engine.create(prompt)
+                direct = perf_counter() - start
+            start = perf_counter()
             with patch.object(policy.cache, "get_knn", return_value=candidates):
                 hit, _, _, neighbor = cache.infer_with_cache_info(prompt=prompt, system_prompt="", id_set=index)
+            if plot:
+                timings.append((bool(hit), bool(acceptable), direct, retrieval + (perf_counter() - start)))
             if candidates and neighbor.id_set != handle:
                 raise RuntimeError("Cache candidate changed during replay")
             hits += int(hit)
@@ -82,13 +95,18 @@ def replay(cache, engine, states, feedback, args):
     print(metrics)
     (args.output_dir / "pair_metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
 
+    if plot:
+        from pair_plots import draw
+        draw(args, timings, cache.vcache_config.embedding_metadata_storage)
+
 
 def main():
     from benchmarks import benchmark_ucloud as ucloud
 
     stage = sys.argv.pop(1)
     args = ucloud._parse_args()
-    states, edges = read_split(args.dataset.parent, "test")
+    split = args.dataset.stem
+    states, edges = read_split(args.dataset.parent, split)
     mode = os.getenv("TM3_ONLINE", "off")
     online = None
     if mode != "off":
@@ -97,7 +115,7 @@ def main():
         if mode in ("compare", "generate"):
             edges = {}
         else:
-            with (args.dataset.parent / "test_pairs.jsonl").open() as source:
+            with args.dataset.with_name(f"{split}_pairs.jsonl").open() as source:
                 for line in source:
                     if not line.strip():
                         continue
@@ -119,6 +137,8 @@ def main():
                     if edges.setdefault(key, (label, False))[0] != label:
                         raise ValueError("Supplement conflicts with existing label")
                 print(json.dumps(row), file=audit)
+    if args.max_samples is not None:
+        states = dict(islice(states.items(), args.max_samples))
     feedback = Feedback(states, edges, args.output_dir, online)
     os.environ.update(BGE_MODEL_PATH=str(args.embedding_model_path), BGE_DEVICE=args.device,
                       BGE_TRUST_REMOTE_CODE="1", VCACHE_MIN_OBSERVATIONS=str(args.min_observations),

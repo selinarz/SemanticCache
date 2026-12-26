@@ -8,7 +8,7 @@ py_default="$workspace/venvs/tm3/bin/python"
 if [[ ! -x "$py_default" ]]; then py_default="$workspace/SemanticCache/vcahce/.venv/bin/python"; fi
 export PYTHON=${PYTHON:-$py_default}
 export PAIR_MODE=1 BALANCED_BCE=${BALANCED_BCE:-1} MODE=${MODE:-concatenated_cosine} ETA=${ETA:-0.003}
-export GRID=${GRID:-6:0.05} GPU=${GPU:-0} LABELS=bce
+export GRID=${GRID:-4:0.08 6:0.07 6:0.08} GPU=${GPU:-0} LABELS=bce
 export TM3_ONLINE=${TM3_ONLINE:-off} TM3_REQUIRE_QUESTION=${TM3_REQUIRE_QUESTION:-0}
 echo "TM3 online=$TM3_ONLINE require_question=$TM3_REQUIRE_QUESTION grid=$GRID"
 exec bash test.sh "${1:-selector}"
