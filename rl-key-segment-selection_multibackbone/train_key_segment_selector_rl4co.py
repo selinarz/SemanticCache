@@ -26,6 +26,35 @@ from model import FrozenSegmentEncoder
 import hard_negative_sampling
 
 
+class LatestEpochCheckpoint(ModelCheckpoint):
+    """Save full training state independently of reward and Joint quality gates."""
+
+    def __init__(self, output_dir: Path, archive_interval: int = 500):
+        super().__init__(
+            dirpath=str(output_dir), filename="last", monitor=None, save_top_k=-1,
+            every_n_epochs=1, save_on_train_epoch_end=True, enable_version_counter=False,
+        )
+        self.archive_interval = archive_interval
+
+    def _save_checkpoint(self, trainer, filepath):
+        # Keep the previous checkpoint usable if the disk fills up mid-write.
+        path = Path(filepath)
+        partial = path.with_suffix(".ckpt.partial")
+        trainer.save_checkpoint(str(partial), weights_only=False)
+        if trainer.is_global_zero:
+            partial.replace(path)
+            epoch = trainer.current_epoch + 1
+            if self.archive_interval and epoch % self.archive_interval == 0:
+                # Atomic replacement on the next epoch leaves this inode intact.
+                archive = path.parent / "epoch_checkpoints" / f"epoch_{epoch}.ckpt"
+                archive.parent.mkdir(exist_ok=True)
+                if not archive.exists():
+                    os.link(path, archive)
+        trainer.strategy.barrier()
+        self._last_global_step_saved = trainer.global_step
+        self._last_checkpoint_saved = filepath
+
+
 def build_env(
     rows,
     encoder: FrozenSegmentEncoder,
@@ -394,19 +423,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--save-every-epoch-checkpoint",
         action=argparse.BooleanOptionalAction,
-        default=False,
+        default=True,
         help=(
             "Save periodic checkpoints under OUTPUT_DIR/epoch_checkpoints "
-            "(disabled by default)."
+            "(enabled by default, independent of last.ckpt)."
         ),
     )
     parser.add_argument(
         "--checkpoint-every-n-epochs",
         type=int,
-        default=1,
+        default=500,
         help=(
             "Periodic checkpoint interval used with --save-every-epoch-checkpoint "
-            "(default: 1). For example, 5 saves epochs 5, 10, 15, ..."
+            "(default: 500). For example, 5 saves epochs 5, 10, 15, ..."
         ),
     )
     return parser.parse_args()
@@ -754,16 +783,11 @@ def main() -> None:
         monitor="val/reward",
         mode="max",
         save_top_k=1,
-        save_last=True,
+        save_last=False,
         enable_version_counter=False,
     )
-    epoch_checkpoint = ModelCheckpoint(
-        dirpath=str(output_dir / "epoch_checkpoints"),
-        filename="epoch={epoch:03d}-step={step}",
-        save_top_k=-1,
-        every_n_epochs=args.checkpoint_every_n_epochs,
-        save_on_train_epoch_end=False,
-        auto_insert_metric_name=False,
+    epoch_checkpoint = LatestEpochCheckpoint(
+        output_dir, args.checkpoint_every_n_epochs if args.save_every_epoch_checkpoint else 0
     )
     early_stop = EarlyStopping(monitor="val/reward", mode="max", patience=args.patience)
     trainer_kwargs = {}
@@ -782,7 +806,7 @@ def main() -> None:
         callbacks=[
             *([hard_negative_sampling.HardNegativeMining(args)] if args.hard_negative_sampling else []),
             checkpoint,
-            *([epoch_checkpoint] if args.save_every_epoch_checkpoint else []),
+            epoch_checkpoint,
             early_stop,
             RichProgressBar(),
         ],

@@ -2,6 +2,12 @@ stage=$1
 flags=()
 case "$stage" in
  base) flags=(--joint-question-history-embedding);;
+ generator)
+  checkpoint=${TM3_GENERATOR_CKPT:-$data/runs/pure_generator/best.ckpt}
+  test -s "$checkpoint" || { echo "Missing generator checkpoint: $checkpoint" >&2; exit 1; }
+  flags=(--key-generator-checkpoint "$checkpoint" --key-generator-model "$bart"
+    --key-generator-max-new-tokens 32 --selector-space-concat-keywords
+    --selector-similarity-mode concatenated_cosine --selector-rerank-top-k 30);;
  selector|selector_kl|joint)
   case "$stage" in
    selector) folder=rl;;
@@ -21,7 +27,7 @@ case "$stage" in
     --selector-rerank-top-k 30);;
  *) exit 2;;
 esac
-if [[ ${TM3_REQUIRE_QUESTION:-0} == 1 && $stage != base ]]; then
+if [[ ${TM3_REQUIRE_QUESTION:-0} == 1 && $stage != base && $stage != generator ]]; then
   flags+=(--selector-require-question-keyword)
 fi
 case ${TM3_ONLINE:-off} in

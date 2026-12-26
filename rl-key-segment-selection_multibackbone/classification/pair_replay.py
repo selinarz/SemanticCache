@@ -43,14 +43,15 @@ class Feedback:
 
 def replay(cache, engine, states, feedback, args):
     policy = cache.vcache_policy
+    rerank = bool(args.key_selector_checkpoint or getattr(args, "key_generator_checkpoint", None))
     hits = correct_hits = comparisons = 0
     with (args.output_dir / "decisions.jsonl").open("w") as log:
         for index, (target, row) in enumerate(states.items()):
             prompt = row["prompt"]
             if feedback.online and feedback.online.mode == "generate":
                 row["response"] = feedback.online.side(target)["answer"]
-            candidates = policy.cache.get_knn(prompt=prompt, k=args.selector_rerank_top_k if args.key_selector_checkpoint else 1)
-            if candidates and args.key_selector_checkpoint:
+            candidates = policy.cache.get_knn(prompt=prompt, k=args.selector_rerank_top_k if rerank else 1)
+            if candidates and rerank:
                 scores = [(engine.selector_similarity(prompt, policy.cache.get_metadata(embedding_id=handle).prompt),
                            handle) for score, handle in candidates]
                 candidates = [max(scores, key=lambda item: item[0])]
@@ -105,6 +106,19 @@ def main():
                         a,b = row["target_state_id"],row["candidate_state_id"]
                         if edges.setdefault((b,a), edges[a,b]) != edges[a,b]:
                             raise ValueError("Conflicting symmetric test labels")
+    supplement = os.getenv("TM3_REVIEWED_PAIRS")
+    if mode == "missing" and supplement:
+        with open(supplement) as source, (args.output_dir / "supplemental_pairs.jsonl").open("w") as audit:
+            for line in source:
+                row = json.loads(line)
+                a, b = row["target_state_id"], row["candidate_state_id"]
+                if a not in states or b not in states or a == b or type(row["acceptable"]) is not bool:
+                    raise ValueError("Invalid supplemental TM3 pair")
+                label = int(row["acceptable"])
+                for key in ([(a,b), (b,a)] if row.get("symmetric") is True else [(a,b)]):
+                    if edges.setdefault(key, (label, False))[0] != label:
+                        raise ValueError("Supplement conflicts with existing label")
+                print(json.dumps(row), file=audit)
     feedback = Feedback(states, edges, args.output_dir, online)
     os.environ.update(BGE_MODEL_PATH=str(args.embedding_model_path), BGE_DEVICE=args.device,
                       BGE_TRUST_REMOTE_CODE="1", VCACHE_MIN_OBSERVATIONS=str(args.min_observations),
@@ -119,6 +133,11 @@ def main():
     if stage == "base":
         engine = ucloud.UCloudQDocTimedEmbeddingEngine(inner, question_weight=args.question_weight,
                                                        joint_question_history=True)
+    elif stage == "generator":
+        from benchmarks import keyword_generator_loader
+        from benchmark_pure_generator import Generator
+        with patch.object(keyword_generator_loader, "load_keyword_generator", Generator):
+            engine = ucloud.KeywordGeneratorEmbeddingEngine(inner, args)
     else:
         engine_class = ucloud.KeySegmentSelectorEmbeddingEngine
         if stage == "joint":
