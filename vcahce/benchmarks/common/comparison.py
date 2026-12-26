@@ -71,6 +71,12 @@ def answers_have_same_meaning_static(answer_a, answer_b):
         return False
 
 
+def comparison_prompts(answer_a, answer_b):
+    system_prompt: str = "You are a judge evaluating whether two answers are semantically equivalent. Respond with only 'YES' if they convey the same meaning, or 'NO' if they differ significantly."
+    user_prompt: str = f"Answer 1: {answer_a}\n\nAnswer 2: {answer_b}\n\nAre these answers semantically equivalent?"
+    return system_prompt, user_prompt
+
+
 def answers_have_same_meaning_llm(answer_a, answer_b):
     """
     Compare two answers to determine if they have the same meaning using LLM-based comparison.
@@ -83,8 +89,7 @@ def answers_have_same_meaning_llm(answer_a, answer_b):
         True if the answers have the same meaning, False otherwise.
     """
     inference_engine = SiliconFlowInferenceEngine(temperature=0.0)
-    system_prompt: str = "You are a judge evaluating whether two answers are semantically equivalent. Respond with only 'YES' if they convey the same meaning, or 'NO' if they differ significantly."
-    user_prompt: str = f"Answer 1: {answer_a}\n\nAnswer 2: {answer_b}\n\nAre these answers semantically equivalent?"
+    system_prompt, user_prompt = comparison_prompts(answer_a, answer_b)
 
     try:
         response: str = (

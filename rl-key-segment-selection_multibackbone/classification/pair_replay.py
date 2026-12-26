@@ -9,13 +9,27 @@ from pair_data import read_split
 
 
 class Feedback:
-    def __init__(self, states, edges, output):
+    def __init__(self, states, edges, output, online=None):
+        self.online = online
         self.keys = list(states)
         self.edges = edges
         self.output = output
 
     def lookup(self, target, candidate):
         key = (self.keys[target], self.keys[candidate])
+        if key not in self.edges and self.online:
+            try:
+                label = self.online.judge(*key)
+            except Exception as exc:
+                with (self.output / "missing_pairs.jsonl").open("a") as f:
+                    print(json.dumps(dict(target_state_id=key[0], candidate_state_id=key[1],
+                                          acceptable=None, error=type(exc).__name__)), file=f)
+                raise
+            self.edges[key] = self.edges[key[::-1]] = (int(label), False)
+            with (self.output / "online_pairs.jsonl").open("a") as f:
+                print(json.dumps(dict(target_state_id=key[0], candidate_state_id=key[1],
+                                      acceptable=label, symmetric=True, model=self.online.model,
+                                      mode=self.online.mode)), file=f)
         if key not in self.edges:
             missing = self.output / "missing_pairs.jsonl"
             missing.write_text(json.dumps(dict(target_state_id=key[0], candidate_state_id=key[1],
@@ -33,6 +47,8 @@ def replay(cache, engine, states, feedback, args):
     with (args.output_dir / "decisions.jsonl").open("w") as log:
         for index, (target, row) in enumerate(states.items()):
             prompt = row["prompt"]
+            if feedback.online and feedback.online.mode == "generate":
+                row["response"] = feedback.online.side(target)["answer"]
             candidates = policy.cache.get_knn(prompt=prompt, k=args.selector_rerank_top_k if args.key_selector_checkpoint else 1)
             if candidates and args.key_selector_checkpoint:
                 scores = [(engine.selector_similarity(prompt, policy.cache.get_metadata(embedding_id=handle).prompt),
@@ -57,6 +73,11 @@ def replay(cache, engine, states, feedback, args):
     metrics = dict(queries=total, comparisons=comparisons, hits=hits, correct_hits=correct_hits,
                    wrong_hits=hits-correct_hits, hit_rate=hits/total, correct_hit_rate=correct_hits/total,
                    wrong_hits_per_request=(hits-correct_hits)/total, hit_precision=correct_hits/hits if hits else None)
+    if feedback.online:
+        metrics.update(online_mode=feedback.online.mode, judge_model=feedback.online.model,
+                       temperature=0, thinking="disabled", judge_prompt="benchmarks/common/comparison.py",
+                       online_stats=dict(feedback.online.stats))
+    metrics["require_question_keyword"] = getattr(args, "selector_require_question_keyword", False)
     print(metrics)
     (args.output_dir / "pair_metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
 
@@ -67,7 +88,24 @@ def main():
     stage = sys.argv.pop(1)
     args = ucloud._parse_args()
     states, edges = read_split(args.dataset.parent, "test")
-    feedback = Feedback(states, edges, args.output_dir)
+    mode = os.getenv("TM3_ONLINE", "off")
+    online = None
+    if mode != "off":
+        from tm3_online import OnlineJudge
+        online = OnlineJudge(states, args.dataset, mode)
+        if mode in ("compare", "generate"):
+            edges = {}
+        else:
+            with (args.dataset.parent / "test_pairs.jsonl").open() as source:
+                for line in source:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    if row.get("symmetric") is True and row["acceptable"] is not None:
+                        a,b = row["target_state_id"],row["candidate_state_id"]
+                        if edges.setdefault((b,a), edges[a,b]) != edges[a,b]:
+                            raise ValueError("Conflicting symmetric test labels")
+    feedback = Feedback(states, edges, args.output_dir, online)
     os.environ.update(BGE_MODEL_PATH=str(args.embedding_model_path), BGE_DEVICE=args.device,
                       BGE_TRUST_REMOTE_CODE="1", VCACHE_MIN_OBSERVATIONS=str(args.min_observations),
                       VCACHE_OUTPUT_DIR=str(args.output_dir))
@@ -89,6 +127,7 @@ def main():
         ucloud.configure_selector_filter(args, args.dataset, args.key_selector_checkpoint)
         engine = engine_class(inner, args.key_selector_checkpoint, max_k=args.key_selector_max_k,
                               min_k=args.key_selector_min_k, remove_stopwords=args.selector_remove_stopwords,
+                              require_question_keyword=args.selector_require_question_keyword,
                               similarity_mode=args.selector_similarity_mode, space_concat_selected_keywords=True,
                               selector_mode=args.key_selector_mode, word_tokenizer=args.selector_word_tokenizer,
                               filter_profile=args.selector_filter_profile, distinct_words=args.selector_distinct_words)
