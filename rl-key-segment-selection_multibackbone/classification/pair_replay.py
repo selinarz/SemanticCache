@@ -106,16 +106,17 @@ def main():
     stage = sys.argv.pop(1)
     args = ucloud._parse_args()
     split = args.dataset.stem
-    states, edges = read_split(args.dataset.parent, split)
     mode = os.getenv("TM3_ONLINE", "off")
+    states, edges = read_split(args.dataset.parent, split, allow_missing_pairs=mode != "off")
+    pairs_file = args.dataset.with_name(f"{split}_pairs.jsonl")
     online = None
     if mode != "off":
         from tm3_online import OnlineJudge
         online = OnlineJudge(states, args.dataset, mode)
         if mode in ("compare", "generate"):
             edges = {}
-        else:
-            with args.dataset.with_name(f"{split}_pairs.jsonl").open() as source:
+        elif pairs_file.is_file():
+            with pairs_file.open() as source:
                 for line in source:
                     if not line.strip():
                         continue

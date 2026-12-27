@@ -13,7 +13,7 @@ def identifier(value):
     return str(value).strip()
 
 
-def read_split(root, split):
+def read_split(root, split, *, allow_missing_pairs=False):
     states = {}
     for row in parquet.read_table(root / f"{split}.parquet").to_pylist():
         key = identifier(row["state_id"])
@@ -25,7 +25,14 @@ def read_split(root, split):
     if not states:
         raise ValueError(f"{split}: no states")
     edges = {}
-    with (root / f"{split}_pairs.jsonl").open() as source:
+    pairs_file = root / f"{split}_pairs.jsonl"
+    try:
+        source = pairs_file.open()
+    except FileNotFoundError:
+        if allow_missing_pairs:
+            return states, edges
+        raise
+    with source:
         for number, line in enumerate(source, 1):
             if not line.strip():
                 continue

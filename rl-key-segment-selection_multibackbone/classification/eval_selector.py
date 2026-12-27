@@ -6,38 +6,82 @@ import shutil
 import subprocess
 import sys
 import tempfile
-
-# ---------- 配置区 ----------
+import time
 TASK = "tm3"  # "tm3" 或 "classification"（带 ID_Set）
-MODEL = "joint"  # "base"、"selector"、"generator" 或 "joint"
-CHECKPOINT = None  # MODEL="selector" 时填写纯 Selector 权重路径
-TM3_ROOT = Path("/data1/zhengzishan/taskmaster3")
-GENERATOR_CHECKPOINT = TM3_ROOT / "tm3_online_best_ZW3ffe/generator.ckpt"  # Epoch 198，已完成的 TM3 测试使用的快照
-JOINT_CHECKPOINT = TM3_ROOT / "tm3_online_best_ZW3ffe/joint.ckpt"  # Epoch 106
-BART = Path("/data1/zhengzishan/models/distilbart-cnn-12-6")
-MAX_NEW_TOKENS = 32  # 纯 Generator 的生成上限。Joint 从 checkpoint 读取
-BGE = Path("/data2/zhengzishan/models/bge-base-en-v1.5")
-# TM3 的同目录需有同名的 *_pairs.jsonl，例如 test_pairs.jsonl。
-DATASET = TM3_ROOT / "pairwise/input/test.parquet"
+MODEL = "base"  # "selector" 或 "generator"（纯 DistilBART）
+
+# | 训练任务 | 最新记录轮数 | 最佳 checkpoint |
+# |---|---:|---|
+# | pure_generator | 536 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/pure_generator/best.ckpt |
+# | forced，η=0.003，RL | 956 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt |
+# | 非 forced，η=0.003，RL | 999 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt |
+# | forced，η=0.003，k=2–6 | 912 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl_k2_6/best.ckpt |
+# | forced，η=0.003，KL=0.02 | 882 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl_kl0.02/best.ckpt |
+# | forced，η=0.0003，RL | 670 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.0003_balanced_bce/rl/best.ckpt |
+# | forced，η=0.01，RL | 659 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.01_balanced_bce/rl/best.ckpt |
+# /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/pure_generator/best.ckpt
+# /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt
+CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt")
+GENERATOR_CHECKPOINT = Path("/root/Multi-Turn-Semantic-Caching/tm3_all_2844_398_1960/pairwise/runs/pure_generator/best.ckpt")
+BART = Path("/root/autodl-tmp/models/distilbart-cnn-12-6")
+MAX_NEW_TOKENS = 32  # Generator 生成长度，MIN_K、MAX_K 和 REQUIRE_QUESTION 只用于 Selector
+BGE = Path("/root/autodl-tmp/models/bge-base-en-v1.5")
+# TM3 使用同目录的 *_pairs.jsonl（如有）；JUDGE="missing" 时由在线 Judge 补标。
+DATASET = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/abcd/input/test.parquet")
 # Classification 示例：同时修改 TASK、CHECKPOINT 和 DATASET
 # DATASET = Path("/root/autodl-tmp/SemBenchmarkClassification/3k600/split_train3000_val600_seed42/test_idset_only.parquet")
-OUTPUT = TM3_ROOT / "selector_eval"
+OUTPUT = Path("/root/autodl-tmp/abcd_selector_eval/question_forced/eta_0p003")
 
 OBSERVATIONS = [4,6]  # 例如 [4, 6]
-DELTAS = [0.08,0.1]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
+DELTAS = [0.08,0.05,0.07,0.03,0.01]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
 PAIRS = []          # 只跑指定组合时填写 [(4, 0.08), (6, 0.05)]，优先于两个列表
-MIN_K, MAX_K = 2, 4
+MIN_K, MAX_K = 2,4
 TOP_K = 30
-REQUIRE_QUESTION = False
+REQUIRE_QUESTION = True  # Selector 测试强制至少一个当前问题关键词
 GPU = 0
 MAX_SAMPLES = None  # None 跑全部，填 100 可先试跑
 JUDGE = "missing"   # TM3：missing 缺标时调用付费 Judge，off 只查本地标签
-JUDGE_CONFIG = Path("/data1/zhengzishan/config.json")  # 文件内含 API_KEY，也可设置 GR_API_KEY
+JUDGE_API_LIMIT = 1000000  # 每次回放最多的新 Judge 请求数，TM3_API_LIMIT 环境变量可覆盖
+MAX_RETRIES = 3 # 每组首次失败后最多重跑几次
+RETRY_DELAY_SECONDS = 10
+JUDGE_CONFIG = Path("/root/config.json")  # 文件内含 API_KEY，也可设置 GR_API_KEY
 # ---------- 配置结束 ----------
 
 HERE = Path(__file__).resolve().parent
 VCACHE = HERE.parents[1] / "vcahce"
 PYTHON = VCACHE / ".venv/bin/python"
+
+# # ---------- 配置区 ----------
+# TASK = "tm3"  # "tm3" 或 "classification"（带 ID_Set）
+# MODEL = "base"  # "base"、"selector"、"generator" 或 "joint"
+# CHECKPOINT = None  # MODEL="selector" 时填写纯 Selector 权重路径
+# TM3_ROOT = Path("/data1/zhengzishan/taskmaster3")
+# GENERATOR_CHECKPOINT = TM3_ROOT / "tm3_online_best_ZW3ffe/generator.ckpt"  # Epoch 198，已完成的 TM3 测试使用的快照
+# JOINT_CHECKPOINT = TM3_ROOT / "tm3_online_best_ZW3ffe/joint.ckpt"  # Epoch 106
+# BART = Path("/data1/zhengzishan/models/distilbart-cnn-12-6")
+# MAX_NEW_TOKENS = 32  # 纯 Generator 的生成上限。Joint 从 checkpoint 读取
+# BGE = Path("/data2/zhengzishan/models/bge-base-en-v1.5")
+# # TM3 使用同目录的 *_pairs.jsonl（如有）；JUDGE="missing" 时由在线 Judge 补标。
+# DATASET = TM3_ROOT / "pairwise/input/test.parquet"
+# # Classification 示例：同时修改 TASK、CHECKPOINT 和 DATASET
+# # DATASET = Path("/root/autodl-tmp/SemBenchmarkClassification/3k600/split_train3000_val600_seed42/test_idset_only.parquet")
+# OUTPUT = TM3_ROOT / "selector_eval/base"
+
+# OBSERVATIONS = [4,6]  # 例如 [4, 6]
+# DELTAS = [0.08,0.1]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
+# PAIRS = []          # 只跑指定组合时填写 [(4, 0.08), (6, 0.05)]，优先于两个列表
+# MIN_K, MAX_K = 2, 4
+# TOP_K = 30
+# REQUIRE_QUESTION = False
+# GPU = 0
+# MAX_SAMPLES = None  # None 跑全部，填 100 可先试跑
+# JUDGE = "missing"   # TM3：missing 缺标时调用付费 Judge，off 只查本地标签
+# JUDGE_CONFIG = Path("/data1/zhengzishan/config.json")  # 文件内含 API_KEY，也可设置 GR_API_KEY
+# # ---------- 配置结束 ----------
+
+# HERE = Path(__file__).resolve().parent
+# VCACHE = HERE.parents[1] / "vcahce"
+# PYTHON = VCACHE / ".venv/bin/python"
 
 
 def main():
@@ -71,13 +115,15 @@ def main():
 
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(GPU), MPLBACKEND="Agg",
                KEY_SELECTOR_SOURCE_DIR=str(HERE.parent), KEY_SELECTOR_LONG_CANDIDATES="1",
+               KEY_SELECTOR_STRICT_QUESTION_BUDGET="1" if REQUIRE_QUESTION else "0",
                PYTHONPATH=os.pathsep.join([str(HERE.parent), str(VCACHE), os.getenv("PYTHONPATH", "")]))
     if TASK == "tm3":
         pairs_file = DATASET.with_name(f"{DATASET.stem}_pairs.jsonl")
-        if not pairs_file.is_file():
-            raise FileNotFoundError(pairs_file)
+        if JUDGE == "off" and not pairs_file.is_file():
+            raise FileNotFoundError(f"{pairs_file}：JUDGE=off 需要本地标签")
         entry = [str(HERE / "pair_replay.py"), "base_full_prompt" if MODEL == "base" else MODEL]
         env.update(TM3_ONLINE=JUDGE, TM3_PLOTS="1")
+        env.setdefault("TM3_API_LIMIT", str(JUDGE_API_LIMIT))
         if JUDGE != "off" and not env.get("GR_API_KEY"):
             env["TM3_CONFIG"] = str(JUDGE_CONFIG.resolve())
     elif MODEL == "generator":
@@ -112,16 +158,28 @@ def main():
     if MAX_SAMPLES:
         command.extend(["--max-samples", str(MAX_SAMPLES)])
 
+    failed = []
     for ob, delta in grid:
-        folder = batch / f"ob{ob}_delta{delta}"
-        folder.mkdir()
-        args = command + ["--min-observations", str(ob), "--delta", str(delta), "--output-dir", str(folder)]
-        print(f"运行 OB={ob}, delta={delta}", flush=True)
-        subprocess.run(args, cwd=VCACHE, env=env, check=True)
-        pdf_count = len(list(folder.rglob("*.pdf")))
-        if not pdf_count:
-            raise RuntimeError(f"未生成 PDF，请检查 {folder}/benchmark.log")
-        print(f"已生成 {pdf_count} 张 PDF，目录 {folder}", flush=True)
+        name = f"ob{ob}_delta{delta}"
+        for attempt in range(MAX_RETRIES + 1):
+            folder = batch / (f"{name}_retry{attempt}" if attempt else name)
+            folder.mkdir()
+            args = command + ["--min-observations", str(ob), "--delta", str(delta), "--output-dir", str(folder)]
+            print(f"运行 OB={ob}, delta={delta}，第 {attempt + 1}/{MAX_RETRIES + 1} 次，目录 {folder}", flush=True)
+            result = subprocess.run(args, cwd=VCACHE, env=env)
+            pdf_count = len(list(folder.rglob("*.pdf"))) if result.returncode == 0 else 0
+            if pdf_count:
+                print(f"已生成 {pdf_count} 张 PDF，目录 {folder}", flush=True)
+                break
+            error = f"子进程退出码 {result.returncode}" if result.returncode else "未生成 PDF"
+            print(f"{error}，日志目录 {folder}", file=sys.stderr, flush=True)
+            if attempt < MAX_RETRIES:
+                time.sleep(RETRY_DELAY_SECONDS)
+        else:
+            failed.append(name)
+
+    if failed:
+        raise SystemExit(f"以下参数组重试后仍失败：{', '.join(failed)}。结果目录 {batch}")
 
 
 if __name__ == "__main__":
