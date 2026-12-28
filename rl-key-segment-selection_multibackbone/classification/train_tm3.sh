@@ -12,9 +12,13 @@ export BALANCED_BCE=${BALANCED_BCE:-1}
 [[ "$BALANCED_BCE" =~ ^[01]$ ]] || { echo "BALANCED_BCE must be 0 or 1"; exit 2; }
 export PYTHONDONTWRITEBYTECODE=1
 export GPU=${GPU:-0} PAIR_DEVICE=cuda PAIR_MODE=1 MODE=concatenated_cosine LABELS=bce ETA=0.003
+if [[ "${PAIR_PROMPT_TOKENS:-0}" == 1 ]]; then
+ export ETA=${TOKEN_ETA:-0.003}
+fi
 input="$DATA_ROOT/pairwise/input"
 run="$DATA_ROOT/pairwise/runs/${MODE}_eta${ETA}"
 if [[ ${BALANCED_BCE:-0} == 1 ]]; then run="${run}_balanced_bce"; fi
+if [[ "${PAIR_PROMPT_TOKENS:-0}" == 1 ]]; then run="$run/token_pipeline"; fi
 printf 'DATA_ROOT=%s\nRUN=%s\n' "$DATA_ROOT" "$run"
 echo "BALANCED_BCE=$BALANCED_BCE"
 [[ -x "$PYTHON" ]] || { echo "Check PYTHON=$PYTHON"; exit 1; }

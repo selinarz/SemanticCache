@@ -9,11 +9,11 @@ calibrator is trained with BCE.
 
 ## BGE 整段编码与逐 Token 选择
 
-在配对 RL 训练中启用 `PAIR_PROMPT_TOKENS=1`，启动脚本会传递 `--prompt-tokens`。省略开关或设为 `0` 时沿用原来的分段选择。开关适用于 `selector` 和 `selector_kl`。
+启用 `PAIR_PROMPT_TOKENS=1` 后，配对训练从原文重建 Token 标签，随机初始化选择器做 SFT，再用本次 SFT 的最佳验证奖励权重启动 RL。冻结的 BGE 仍使用预训练模型。关闭开关后沿用分段训练。旧的 `rl_tokens`、`rl_kl0.02_tokens` 是迁移实验目录，完整流程的结果在 `token_pipeline/`。
 
-### 在当前 ABCD 实验上运行
+### 当前 ABCD 强制选问题 Token 实验
 
-下面使用已完成 SFT 的 `forced` 副本，要求至少选一个当前问题中的候选（有可用候选时）。在同一个 Bash 终端中执行。可按需修改 GPU 编号。
+在同一个 Bash 终端设置环境。下例使用已准备好的 ABCD 配对数据，运行目录按 η 隔离。
 
 ```bash
 experiment=/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced
@@ -22,54 +22,56 @@ export DATA_ROOT="$experiment/data"
 export PYTHON=/root/SemanticCache/vcahce/.venv/bin/python
 export BGE=/root/autodl-tmp/models/bge-base-en-v1.5
 export GPU=0 BALANCED_BCE=1
-run="$DATA_ROOT/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce"
+export TOKEN_ETA=0.003
+run="$DATA_ROOT/pairwise/runs/concatenated_cosine_eta${TOKEN_ETA}_balanced_bce/token_pipeline"
 ```
 
-启动前检查。脚本会比较 prepared 与运行目录中的四份输入文件，即使 Token 模式直接读取原文，也需要保留这些文件。配对 JSONL 需要 `prompt_a`、`prompt_b`、`correct`（0 或 1），动态采样要求锚点有正负样本。
+确认 `$DATA_ROOT/pairwise/prepared/` 下的 train 和 validation 各有一份 `*_segments.jsonl` 和 `*_pairs.jsonl`。前者提供原始 `prompt` 和 `pair_index`，脚本会重新计算候选。后者提供两侧的原文、配对索引和二元标签。动态采样要求锚点有正负样本。
+
+**从标签开始运行一套实验**，按需把上面的 `TOKEN_ETA` 换为 `0.0003` 或 `0.01`。每次设置后重新计算 `run`。
 
 ```bash
-(
-  set -e
-  test -x "$PYTHON"
-  test -s "$BGE/config.json"
-  test -s "$run/sft.done"
-  test -s "$run/sft/best_validation_reward.ckpt"
-  for name in train_segments validation_segments train_pairs validation_pairs; do
-    cmp "$DATA_ROOT/pairwise/prepared/$name.jsonl" "$run/$name.jsonl"
-  done
-  echo "输入检查通过"
-)
+bash token_pipeline.sh
 ```
 
-看到“输入检查通过”后启动训练。默认使用已有的分段 SFT 权重初始化，训练 2000 轮，batch size 为 16，K 为 2–4。K 按子词位置计数。若达到上限仍未选到问题候选，强制选择逻辑可额外选一个。
+脚本自动开启 Token 模式。每个 η 生成独立标签并训练一套 SFT。η=0.003 会在 SFT 成功后并行启动普通 RL 和 KL=0.02 的 RL，共用同一个新 SFT 起点。其余两个 η 只运行普通 RL。三个 η 共对应四组 RL。脚本检查各阶段的锁和 `.done` 标记，已有任务运行时无需重复启动。中断后重跑会跳过已完成的阶段，未完成阶段默认从头执行。
+
+如需分阶段执行，可使用以下命令代替上面的一键脚本。开关只对单次命令生效。运行 `selector` 前需要新目录里的 `sft.done` 和 `sft/best_validation_reward.ckpt`。
 
 ```bash
+PAIR_PROMPT_TOKENS=1 bash train_tm3.sh labels
+PAIR_PROMPT_TOKENS=1 bash train_tm3.sh sft
 PAIR_PROMPT_TOKENS=1 bash train_tm3.sh selector
+# 需要 KL 对照时另行运行
+PAIR_PROMPT_TOKENS=1 bash train_tm3.sh selector_kl
 ```
 
-如需 KL 版本，将最后的 `selector` 改为 `selector_kl`。原分段版本使用 `bash train_tm3.sh selector`。切换模式会使用不同的日志、锁、完成标记和输出目录。已有对应的完成标记时，脚本会跳过该任务。
+### 进度与检查点
 
-### 查看进度与结果
-
-在另一个终端先执行上面的环境设置，再运行以下命令。首轮结束后才会出现指标文件。
+在另一个终端执行环境设置后，按当前阶段查看对应文件。
 
 ```bash
-tail -n 20 "$run/selector_tokens.log"
-tail -n 2 "$run/rl_tokens/epoch_metrics.jsonl"
+tail -n 10 "$run/labels.log"
+tail -n 2 "$run/sft/teacher_forcing_metrics.jsonl"
+tail -n 2 "$run/rl/epoch_metrics.jsonl"
+tail -n 2 "$run/rl_kl0.02/epoch_metrics.jsonl"
 ```
 
-| 模式 | 日志（相对 `$run`） | 最优检查点 |
+| 阶段 | 训练设置 | 输出（相对 `$run`） |
 | --- | --- | --- |
-| Token | `selector_tokens.log` | `rl_tokens/best.ckpt` |
-| Token + KL | `selector_kl_tokens.log` | `rl_kl0.02_tokens/best.ckpt` |
-| 原分段 | `selector.log` | `rl/best.ckpt` |
+| 标签搜索 | Balanced BCE，选择 2–4 个位置，候选不足时按实际数量 | `train_specificity_labeled.jsonl`、`validation_specificity_labeled.jsonl` |
+| SFT | 200 轮，batch 32 | `sft/last.ckpt`、`sft/best_validation_reward.ckpt` |
+| RL | 2000 轮，batch 16 | `rl/last.ckpt`、`rl/best.ckpt` |
+| RL + KL | 2000 轮，batch 16 | `rl_kl0.02/last.ckpt`、`rl_kl0.02/best.ckpt` |
 
-### 编码与过滤规则
+SFT 和 RL 每轮先写临时文件，再原子替换 `last.ckpt`，不要求验证奖励提升。RL 错误审计日志使用 gzip 压缩。
 
-- [prompt_tokens.py](prompt_tokens.py) 用冻结的 BGE 对每条原文编码，取各位置的隐藏向量。当前 BGE 窗口为 512 个 token（含特殊符号），超长输入保留末尾。原来的 300 个分段上限不适用于此模式。
-- 停用词参与编码。选择时按完整单词过滤，跳过词组条目、标点和对话标签，保留否定词及 `US`、`May`、`Will`。候选为空时回退到词汇位置，再回退到有效文本位置。
-- Pointer Network 逐步选择位置或 STOP。按原文顺序拼接结果，连续子词可还原为原词。例如同时选中 `ref` 和 `und` 时还原为 `refund`。
-- 此开关覆盖配对 RL 训练及其内部验证。在线回放尚未适配 Token 检查点，不能用原 spaCy 回放流程报告该模式的结果。
+### 选择单位和适用范围
+
+- [prompt_tokens.py](prompt_tokens.py) 使用冻结的 BGE 对原文编码，窗口为 512 个 Token（含特殊符号），超长输入保留末尾。停用词参与编码，过滤只限制可选位置。
+- 标签搜索按候选下标选择，`token_positions` 将候选映射至 BGE 序列位置。同一个词在不同位置可以有不同的上下文向量。SFT 和 RL 的验证都按原文顺序还原选中位置，连续子词可拼回原词。
+- 强制问题版本要求至少选中一个可用的问题位置。若当前问题只有停用词，则恢复其中的词。没有可用文字的位置不计入问题覆盖率。RL 达到 K 上限仍未满足约束时可补选一个位置。
+- 本节覆盖配对标签、SFT、RL 和内部验证。在线回放尚未适配 Token 检查点，请勿使用原 spaCy 回放结果作为此模式的测试指标。
 
 ## Segment raw prompts first
 

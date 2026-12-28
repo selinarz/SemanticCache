@@ -51,18 +51,25 @@ def pairs(rows, pools, rng):
 
 
 class Vectors:
-    def __init__(self, path, device, batch_size):
+    def __init__(self, path, device, batch_size, prompt_tokens=False):
         import torch
         from model import FrozenSegmentEncoder
-        self.encoder = FrozenSegmentEncoder(path).to(device).eval()
+        if prompt_tokens:
+            from prompt_tokens import PromptTokenEncoder
+            self.encoder = PromptTokenEncoder(path, 512).to(device).eval()
+        else:
+            self.encoder = FrozenSegmentEncoder(path).to(device).eval()
         self.device = torch.device(device)
         self.batch = batch_size
         self.cache = OrderedDict()
 
     def __call__(self, texts):
         missing = sorted(dict.fromkeys(t for t in texts if t not in self.cache), key=len)
-        for start in range(0, len(missing), self.batch):
-            chunk = missing[start:start + self.batch]
+        batch = self.batch
+        if getattr(self.encoder, "prompt_tokens", False) and missing and len(missing[-1]) > 128:
+            batch = min(batch, 8)
+        for start in range(0, len(missing), batch):
+            chunk = missing[start:start + batch]
             v = self.encoder.encode_flat(chunk, self.device).cpu().numpy()
             self.cache.update((t, a.copy()) for t, a in zip(chunk, v))
         result = np.stack([self.cache[t] for t in texts])
@@ -88,7 +95,10 @@ class Search:
         self.minimum, self.cap = minimum, cap
         self.tokens = [r["segments"] for r in rows]
         self.keys = [[' '.join(t.casefold().split()) for t in ts] for ts in self.tokens]
-        if any(len(set(ts)) < minimum or '' in ts for ts in self.keys):
+        self.token_mode = getattr(encode.encoder, "prompt_tokens", False)
+        if self.token_mode:
+            self.keys = [list(range(len(ts))) for ts in self.tokens]
+        if any(len(set(ts)) < (1 if self.token_mode else minimum) or '' in ts for ts in self.keys):
             raise ValueError("Too few distinct nonempty candidates")
         self.required = [set(r[required_field]) if required_field else set() for r in rows]
         for i, indices in enumerate(self.required):
@@ -110,6 +120,8 @@ class Search:
         self.selected = [() for _ in rows]
 
     def text(self, i, choice):
+        if self.token_mode:
+            return self.encode.encoder.render(self.rows[i]["prompt"], choice, " ")
         return ' '.join(self.tokens[i][j] for j in choice)
 
     def options(self, i, local):
@@ -204,6 +216,8 @@ class Search:
         for _ in range(1, self.minimum):
             self.prefetch_additions()
             for i in self.order:
+                if len(self.selected[i]) >= len(self.tokens[i]):
+                    continue
                 _, _, choice, v = self.pick(i, force=True)
                 self.selected[i], self.v[i] = choice, v
 
@@ -281,6 +295,7 @@ def main():
     p.add_argument('--max-keywords', type=int, default=4)
     p.add_argument('--similarity-mode', choices=('concatenated_cosine', 'maxsim', 'segment_maxsim'),
                    default='concatenated_cosine')
+    p.add_argument('--prompt-tokens', action='store_true')
     args = p.parse_args()
     if not 1 <= args.min_keywords <= args.max_keywords or not 0 <= args.eta < float('inf'):
         p.error("Invalid keyword budget or eta")
@@ -290,7 +305,15 @@ def main():
     pools = json.loads(args.pools.read_text()) if args.pools else None
     edges = pairs(rows, pools, random.Random(args.seed))
     print('rows', len(rows), 'edges',len(edges),'eta',args.eta,flush=True)
-    state = Search(rows, edges, Vectors(args.embedding_model,args.device,args.batch_size),
+    vectors = Vectors(args.embedding_model,args.device,args.batch_size, args.prompt_tokens)
+    if args.prompt_tokens:
+        if args.similarity_mode != "concatenated_cosine":
+            p.error("Prompt token labels require concatenated_cosine")
+        for row in rows:
+            c = vectors.encoder.candidates(row["prompt"])
+            row.update(segments=c.texts, token_positions=c.positions,
+                       question_indices=[i for i, flag in enumerate(c.question) if flag])
+    state = Search(rows, edges, vectors,
                    args.eta,args.seed,args.min_keywords,args.max_keywords,args.required_indices_field,
                    args.similarity_mode, balanced_bce=args.balanced_bce)
     audit = dict(config=vars(args), edges=len(edges))

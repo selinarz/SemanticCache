@@ -687,6 +687,8 @@ def main() -> None:
         initial = torch.load(
             args.selector_init_checkpoint, map_location="cpu", weights_only=False
         )
+        if args.prompt_tokens and not initial.get("args", {}).get("prompt_tokens", False):
+            raise ValueError("--prompt-tokens requires a token SFT checkpoint; run token_pipeline.sh")
         selector_state = initial.get(
             "selector_state_dict", initial.get("policy_state_dict")
         )

@@ -73,6 +73,11 @@ class PromptTokenEncoder(FrozenSegmentEncoder):
         lexical = [i for i in valid if any(ch.isalnum() for ch in prompt[slice(*offsets[i])])]
         # Guarantee at least one action for filler-only or punctuation-only inputs.
         positions = [i for i in lexical if not blocked[offsets[i][0]]] or lexical or valid
+        # A question made entirely of fillers still needs a selectable position.
+        if boundary and not any(offsets[i][0] >= boundary for i in positions):
+            question = [i for i in lexical if offsets[i][0] >= boundary]
+            if question:
+                positions = sorted(positions + question)
         spans = [offsets[i] for i in positions]
         return Candidates(encoded["input_ids"], positions, spans,
                           [prompt[a:b] for a, b in spans], [a >= boundary for a, b in spans])

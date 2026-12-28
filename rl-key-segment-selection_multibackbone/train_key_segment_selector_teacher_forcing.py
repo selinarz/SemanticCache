@@ -209,6 +209,33 @@ class KeywordDataset(Dataset):
         return self.examples[index]
 
 
+class PromptEmbeddingCache:
+    """Cache by prompt, preserving separate hidden states for repeated tokens."""
+
+    def __init__(self, encoder, examples, device, batch_size):
+        self.encoder = encoder
+        self.vectors = {}
+        for example in examples:
+            candidates = encoder.candidates(example.prompt)
+            if tuple(candidates.texts) != example.segments:
+                raise ValueError(f"Token labels do not match prompt: {example.key}")
+        prompts = sorted({ex.prompt for ex in examples}, key=len)
+        batch_size = min(8, batch_size)
+        for start in range(0, len(prompts), batch_size):
+            chunk = prompts[start:start + batch_size]
+            vectors, mask, _ = encoder.encode_prompts(chunk)
+            for prompt, row, valid in zip(chunk, vectors.cpu(), mask.cpu()):
+                self.vectors[prompt] = row[valid]
+        print(f"cached_contextual_prompts={len(prompts)}")
+
+    def collate(self, examples):
+        rows = [self.vectors[ex.prompt] for ex in examples]
+        embeddings = torch.nn.utils.rnn.pad_sequence(rows, batch_first=True)
+        mask = torch.arange(embeddings.shape[1])[None] < torch.tensor([len(r) for r in rows])[:, None]
+        return dict(examples=examples, embeddings=embeddings, valid_mask=mask,
+                    question_flags=[self.encoder.candidates(ex.prompt).question for ex in examples])
+
+
 class SegmentEmbeddingCache:
     def __init__(
         self,
@@ -343,7 +370,7 @@ def evaluate(
         if require_question_keyword:
             required_mask = torch.zeros_like(valid_mask)
             for i, example in enumerate(examples):
-                flags = question_segment_flags(example.segments, example.prompt)
+                flags = (batch["question_flags"][i] if "question_flags" in batch else question_segment_flags(example.segments, example.prompt))
                 if not any(flags):
                     raise ValueError(f"No current-question candidate for {example.key}")
                 required_mask[i, :len(flags)] = torch.tensor(flags, device=device)
@@ -428,7 +455,10 @@ def evaluate_pair_reward(
             batch["examples"], selection.indices.tolist(), selection.selected_mask.tolist()
         ):
             positions = sorted({index for index, chosen in zip(indices, mask) if chosen})
-            selected_texts[example.segments] = separator.join(
+            if args.prompt_tokens:
+                selected_texts[example.key] = encoder.render(example.prompt, positions or [0], separator)
+                continue
+            selected_texts[example.key if args.prompt_tokens else example.segments] = separator.join(
                 example.segments[index] for index in positions or [0]
             )
 
@@ -466,7 +496,7 @@ def evaluate_pair_reward(
             vectors.update(zip(chunk, encoder.encode_flat(chunk, device)))
         embeddings = {segments: vectors[text] for segments, text in selected_texts.items()}
         similarity = torch.stack([
-            (embeddings[tuple(pair.segments_a)] * embeddings[tuple(pair.segments_b)]).sum()
+            (embeddings[prompt_key(pair,"a") if args.prompt_tokens else tuple(pair.segments_a)] * embeddings[prompt_key(pair,"b") if args.prompt_tokens else tuple(pair.segments_b)]).sum()
             for pair in pairs
         ])
     labels = similarity.new_tensor([pair.correct for pair in pairs])
@@ -490,8 +520,9 @@ def save_checkpoint(
             "metrics": metrics,
             "args": vars(args),
         },
-        path,
+        path.with_suffix(".ckpt.partial"),
     )
+    path.with_suffix(".ckpt.partial").replace(path)
 
 
 def parse_args() -> argparse.Namespace:
@@ -551,6 +582,7 @@ def parse_args() -> argparse.Namespace:
                         default="concatenated_cosine", help="Validation reward similarity for SFT checkpoint selection.")
     parser.add_argument("--reward-concat", choices=("space", "direct", "newline"), default="space")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--prompt-tokens", action="store_true")
     return parser.parse_args()
 
 
@@ -592,7 +624,12 @@ def main() -> None:
             f"validation={len(validation_examples)}"
         )
 
-    reward_pairs = load_jsonl(args.validation_reward_pairs) if args.validation_reward_pairs else []
+    if args.prompt_tokens:
+        from prompt_tokens import PromptTokenEncoder
+        encoder = PromptTokenEncoder(args.embedding_model).to(device)
+        reward_pairs = load_jsonl(args.validation_reward_pairs, prompt_candidates=encoder.candidates) if args.validation_reward_pairs else []
+    else:
+        reward_pairs = load_jsonl(args.validation_reward_pairs) if args.validation_reward_pairs else []
     reward_segments = dict.fromkeys(
         tuple(segments)
         for pair in reward_pairs
@@ -604,7 +641,7 @@ def main() -> None:
         KeywordExample(key=str(index), prompt="", segments=segments, gold_indices=())
         for index, segments in enumerate(reward_segments)
     ]
-    if args.similarity_mode == "segment_maxsim":
+    if args.prompt_tokens or args.similarity_mode == "segment_maxsim":
         reward_examples = list({
             prompt_key(pair, side): KeywordExample(
                 prompt_key(pair, side), side_value(pair.metadata, "prompt", side),
@@ -612,8 +649,10 @@ def main() -> None:
             )
             for pair in reward_pairs for side in ("a", "b")
         }.values())
-    encoder = FrozenSegmentEncoder(args.embedding_model).to(device)
-    cache = SegmentEmbeddingCache(
+    if not args.prompt_tokens:
+        encoder = FrozenSegmentEncoder(args.embedding_model).to(device)
+    cache_cls = PromptEmbeddingCache if args.prompt_tokens else SegmentEmbeddingCache
+    cache = cache_cls(
         encoder,
         train_examples + validation_examples + reward_examples,
         device,

@@ -1,8 +1,12 @@
 stage=$1
 case "$stage" in labels|sft|selector|selector_kl|joint) ;; *) exit 2;; esac
 job="$stage"
-if [[ "${PAIR_PROMPT_TOKENS:-0}" == 1 && "$stage" == selector* ]]; then
- job="${stage}_tokens"
+token_flags=()
+if [[ "${PAIR_PROMPT_TOKENS:-0}" == 1 ]]; then
+ [[ "$stage" != joint && "$mode" == concatenated_cosine ]] || exit 2
+ run="$run/token_pipeline"
+ mkdir -p "$run"
+ token_flags=(--prompt-tokens)
 fi
 exec 8>"$run/$job.lock"
 flock -n 8 || exit 1
@@ -24,14 +28,14 @@ labels)
 balance_flags=()
 if [[ ${BALANCED_BCE:-0} == 1 ]]; then balance_flags=(--balanced-bce); fi
 for subset in validation train; do
- "$py" "$kit/pair_run.py" labels "$run/${subset}_pairs.jsonl" --embedding-model "$embed" "${balance_flags[@]}" \
+ "$py" "$kit/pair_run.py" labels "$run/${subset}_pairs.jsonl" "${token_flags[@]}" --embedding-model "$embed" "${balance_flags[@]}" \
    --input "$run/${subset}_segments.jsonl" --output "$run/${subset}_specificity_labeled.jsonl" \
    --device "${PAIR_DEVICE:-cuda}" --batch-size 256 --similarity-mode "$mode" --eta "$eta" --min-keywords 2 --max-keywords 4 --seed 42
 done
 ;;
 sft)
 
-"$py" "$code/train_key_segment_selector_teacher_forcing.py" \
+"$py" "$code/train_key_segment_selector_teacher_forcing.py" "${token_flags[@]}" \
   --train-jsonl "$train" --validation-jsonl "$val" \
   --validation-reward-pairs "$run/validation_pairs.jsonl" --similarity-mode "$mode" --reward-min-k 2 --reward-concat space \
   --label-field llm_prompt_keyword_indices --embedding-model "$embed" --output-dir "$run/sft" \
@@ -49,9 +53,8 @@ if [[ "$stage" == selector_kl ]]; then
  output="$run/rl_kl0.02"
  extra=(--selector-kl-weight 0.02)
 fi
-if [[ "$job" != "$stage" ]]; then
- output="${output}_tokens"
- extra+=(--prompt-tokens)
+if [[ ${#token_flags[@]} -gt 0 ]]; then
+ extra+=(--prompt-tokens --no-save-every-epoch-checkpoint --train-error-audit-log "$output/train_error_audit.jsonl.gz")
 fi
 ckpt="$run/sft/best_validation_reward.ckpt"
 test -s "$ckpt"

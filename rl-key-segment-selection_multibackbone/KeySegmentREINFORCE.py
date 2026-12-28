@@ -431,7 +431,10 @@ class KeySegmentREINFORCE(REINFORCE):
 
         if phase == "train" and self.train_error_audit_log_path is not None:
             self.train_error_audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-            with self.train_error_audit_log_path.open("a", encoding="utf-8") as handle:
+            import gzip
+            path = self.train_error_audit_log_path
+            stream = gzip.open(path, "at", encoding="utf-8", compresslevel=3) if path.suffix == ".gz" else path.open("a", encoding="utf-8")
+            with stream as handle:
                 for item, prediction in zip(samples, predictions):
                     if prediction == item["label"]:
                         continue
