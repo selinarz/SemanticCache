@@ -27,7 +27,7 @@ class OnlineJudge:
         if not isinstance(key, str) or not key.strip():
             raise ValueError("Missing GreatRouter API_KEY")
         self.client = OpenAI(api_key=key.strip(),
-                             base_url="https://endpoint.greatrouter.com",
+                             base_url="https://endpoint.wendalog.com",
                              timeout=100, max_retries=2)
         path = dataset.parent.parent / "tm3_online.sqlite"
         self.db = sqlite3.connect(path, timeout=60)

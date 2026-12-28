@@ -1,4 +1,5 @@
 """修改下方配置后运行 python eval_selector.py。每组参数独立启动，使用同一份权重。"""
+from contextlib import nullcontext
 import itertools
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import sys
 import tempfile
 import time
 TASK = "tm3"  # "tm3" 或 "classification"（带 ID_Set）
-MODEL = "base"  # "selector" 或 "generator"（纯 DistilBART）
+MODEL = "generator"  # "selector" 或 "generator"（纯 DistilBART）
 
 # | 训练任务 | 最新记录轮数 | 最佳 checkpoint |
 # |---|---:|---|
@@ -21,8 +22,8 @@ MODEL = "base"  # "selector" 或 "generator"（纯 DistilBART）
 # | forced，η=0.01，RL | 659 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.01_balanced_bce/rl/best.ckpt |
 # /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/pure_generator/best.ckpt
 # /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt
-CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt")
-GENERATOR_CHECKPOINT = Path("/root/Multi-Turn-Semantic-Caching/tm3_all_2844_398_1960/pairwise/runs/pure_generator/best.ckpt")
+CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.01_balanced_bce/rl/best.ckpt")
+GENERATOR_CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/pure_generator/best.ckpt")
 BART = Path("/root/autodl-tmp/models/distilbart-cnn-12-6")
 MAX_NEW_TOKENS = 32  # Generator 生成长度，MIN_K、MAX_K 和 REQUIRE_QUESTION 只用于 Selector
 BGE = Path("/root/autodl-tmp/models/bge-base-en-v1.5")
@@ -30,14 +31,14 @@ BGE = Path("/root/autodl-tmp/models/bge-base-en-v1.5")
 DATASET = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/abcd/input/test.parquet")
 # Classification 示例：同时修改 TASK、CHECKPOINT 和 DATASET
 # DATASET = Path("/root/autodl-tmp/SemBenchmarkClassification/3k600/split_train3000_val600_seed42/test_idset_only.parquet")
-OUTPUT = Path("/root/autodl-tmp/abcd_selector_eval/question_forced/eta_0p003")
+OUTPUT = Path("/root/autodl-tmp/abcd_selector_eval/generator")
 
-OBSERVATIONS = [4,6]  # 例如 [4, 6]
-DELTAS = [0.08,0.05,0.07,0.03,0.01]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
+OBSERVATIONS = [6,4]  # 例如 [4, 6]
+DELTAS = [0.07,0.01, 0.08]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
 PAIRS = []          # 只跑指定组合时填写 [(4, 0.08), (6, 0.05)]，优先于两个列表
 MIN_K, MAX_K = 2,4
 TOP_K = 30
-REQUIRE_QUESTION = True  # Selector 测试强制至少一个当前问题关键词
+REQUIRE_QUESTION = False  # Selector 测试强制至少一个当前问题关键词
 GPU = 0
 MAX_SAMPLES = None  # None 跑全部，填 100 可先试跑
 JUDGE = "missing"   # TM3：missing 缺标时调用付费 Judge，off 只查本地标签
@@ -92,6 +93,18 @@ def main():
         raise ValueError("请提供正整数 OB 和 0 到 1 之间的 delta")
     if TOP_K < 1 or (MAX_SAMPLES is not None and MAX_SAMPLES < 1):
         raise ValueError("检查 TOP_K 和 MAX_SAMPLES")
+    output = OUTPUT.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    pending = []
+    for ob, delta in grid:
+        folder = output / f"ob{ob}_delta{delta}"
+        if folder.exists():
+            print(f"跳过已有目录 {folder}", flush=True)
+        else:
+            pending.append((ob, delta, folder))
+    if not pending:
+        return
+
     if MODEL == "generator":
         checkpoint = GENERATOR_CHECKPOINT
         if MAX_NEW_TOKENS < 1 or not (BART / "config.json").is_file():
@@ -133,53 +146,61 @@ def main():
     else:
         entry = ["-m", "benchmarks.benchmark_ucloud", "--shuffle"]
 
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    batch = Path(tempfile.mkdtemp(prefix="eval_", dir=OUTPUT.resolve()))
-    model = batch / f"{MODEL}.ckpt"
-    if checkpoint is not None:
-        shutil.copyfile(checkpoint, model)
-    print(f"本次结果目录 {batch}", flush=True)
-    python = str(PYTHON) if PYTHON.exists() else sys.executable
-    command = [python, *entry,
-               "--dataset", str(DATASET.resolve()), "--embedding-model-path", str(BGE.resolve()),
-               "--device", "cuda", "--seed", "42",
-               "--selector-space-concat-keywords", "--selector-similarity-mode", "concatenated_cosine",
-               "--selector-rerank-top-k", str(TOP_K), "--question-weight", "0.7", "--cache-size", "100000"]
-    if MODEL == "generator":
-        command.extend(["--key-generator-checkpoint", str(model), "--key-generator-model", str(BART.resolve()),
-                        "--key-generator-max-new-tokens", str(MAX_NEW_TOKENS)])
-    elif MODEL in ("selector", "joint"):
-        command.extend(["--key-selector-checkpoint", str(model),
-                        "--key-selector-min-k", str(MIN_K), "--key-selector-max-k", str(MAX_K),
-                        "--selector-filter-profile", "classification",
-                        "--selector-word-tokenizer", "spacy-noun-chunks"])
-        if REQUIRE_QUESTION:
-            command.append("--selector-require-question-keyword")
-    if MAX_SAMPLES:
-        command.extend(["--max-samples", str(MAX_SAMPLES)])
+    snapshot = tempfile.TemporaryDirectory(prefix="selector_checkpoint_") if checkpoint is not None else nullcontext()
+    with snapshot as snapshot_dir:
+        if checkpoint is not None:
+            model = Path(snapshot_dir) / f"{MODEL}.ckpt"
+            shutil.copyfile(checkpoint, model)
+        print(f"结果目录 {output}", flush=True)
+        python = str(PYTHON) if PYTHON.exists() else sys.executable
+        command = [python, *entry,
+                   "--dataset", str(DATASET.resolve()), "--embedding-model-path", str(BGE.resolve()),
+                   "--device", "cuda", "--seed", "42",
+                   "--selector-space-concat-keywords", "--selector-similarity-mode", "concatenated_cosine",
+                   "--selector-rerank-top-k", str(TOP_K), "--question-weight", "0.7", "--cache-size", "100000"]
+        if MODEL == "generator":
+            command.extend(["--key-generator-checkpoint", str(model), "--key-generator-model", str(BART.resolve()),
+                            "--key-generator-max-new-tokens", str(MAX_NEW_TOKENS)])
+        elif MODEL in ("selector", "joint"):
+            command.extend(["--key-selector-checkpoint", str(model),
+                            "--key-selector-min-k", str(MIN_K), "--key-selector-max-k", str(MAX_K),
+                            "--selector-filter-profile", "classification",
+                            "--selector-word-tokenizer", "spacy-noun-chunks"])
+            if REQUIRE_QUESTION:
+                command.append("--selector-require-question-keyword")
+        if MAX_SAMPLES:
+            command.extend(["--max-samples", str(MAX_SAMPLES)])
 
-    failed = []
-    for ob, delta in grid:
-        name = f"ob{ob}_delta{delta}"
-        for attempt in range(MAX_RETRIES + 1):
-            folder = batch / (f"{name}_retry{attempt}" if attempt else name)
-            folder.mkdir()
-            args = command + ["--min-observations", str(ob), "--delta", str(delta), "--output-dir", str(folder)]
-            print(f"运行 OB={ob}, delta={delta}，第 {attempt + 1}/{MAX_RETRIES + 1} 次，目录 {folder}", flush=True)
-            result = subprocess.run(args, cwd=VCACHE, env=env)
-            pdf_count = len(list(folder.rglob("*.pdf"))) if result.returncode == 0 else 0
-            if pdf_count:
-                print(f"已生成 {pdf_count} 张 PDF，目录 {folder}", flush=True)
-                break
-            error = f"子进程退出码 {result.returncode}" if result.returncode else "未生成 PDF"
-            print(f"{error}，日志目录 {folder}", file=sys.stderr, flush=True)
-            if attempt < MAX_RETRIES:
-                time.sleep(RETRY_DELAY_SECONDS)
-        else:
-            failed.append(name)
+        failed = []
+        for ob, delta, folder in pending:
+            for attempt in range(MAX_RETRIES + 1):
+                try:
+                    folder.mkdir()
+                except FileExistsError:
+                    print(f"跳过已有目录 {folder}", flush=True)
+                    break
+                args = command + ["--min-observations", str(ob), "--delta", str(delta), "--output-dir", str(folder)]
+                print(f"运行 OB={ob}, delta={delta}，第 {attempt + 1}/{MAX_RETRIES + 1} 次，目录 {folder}", flush=True)
+                result = subprocess.run(args, cwd=VCACHE, env=env)
+                pdf_count = len(list(folder.rglob("*.pdf"))) if result.returncode == 0 else 0
+                if pdf_count:
+                    print(f"已生成 {pdf_count} 张 PDF，目录 {folder}", flush=True)
+                    break
+                error = f"子进程退出码 {result.returncode}" if result.returncode else "未生成 PDF"
+                failure_index = 1
+                failure_dir = folder.with_name(f"{folder.name}_failed{failure_index}")
+                while failure_dir.exists():
+                    failure_index += 1
+                    failure_dir = folder.with_name(f"{folder.name}_failed{failure_index}")
+                folder.rename(failure_dir)
+                print(f"{error}，日志目录 {failure_dir}", file=sys.stderr, flush=True)
+                if attempt < MAX_RETRIES:
+                    time.sleep(RETRY_DELAY_SECONDS)
+            else:
+                failed.append(folder.name)
 
-    if failed:
-        raise SystemExit(f"以下参数组重试后仍失败：{', '.join(failed)}。结果目录 {batch}")
+        if failed:
+            raise SystemExit(f"以下参数组重试后仍失败：{', '.join(failed)}。结果目录 {output}")
 
 
 if __name__ == "__main__":
