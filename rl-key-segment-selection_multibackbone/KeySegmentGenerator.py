@@ -81,6 +81,10 @@ class KeySegmentGenerator(Generator):
     ) -> TensorDict:
         segments_a = [r.segments_a for r in rows]
         segments_b = [r.segments_b for r in rows]
+        if getattr(self.encoder, "prompt_tokens", False):
+            a = self.encoder.encode_prompts([r.metadata["prompt_a"] for r in rows])
+            b = self.encoder.encode_prompts([r.metadata["prompt_b"] for r in rows])
+            return self._pack(rows, indices, *a[:2], *b[:2], a[2], b[2])
         emb_a, mask_a = self.encoder.encode_nested(segments_a, self.device)
         emb_b, mask_b = self.encoder.encode_nested(segments_b, self.device)
         question_mask_a = torch.zeros_like(mask_a)
@@ -113,6 +117,9 @@ class KeySegmentGenerator(Generator):
                         # fall back to the ordinary full candidate mask.
                         if bool(history_mask.any()):
                             base_mask[batch_index] = history_mask
+        return self._pack(rows, indices, emb_a, mask_a, emb_b, mask_b, question_mask_a, question_mask_b)
+
+    def _pack(self, rows, indices, emb_a, mask_a, emb_b, mask_b, question_mask_a, question_mask_b):
         correct = torch.tensor([r.correct for r in rows], dtype=torch.float32, device=self.device)
         row_indices = torch.tensor(indices, dtype=torch.long, device=self.device)
         return TensorDict(

@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 TASK = "tm3"  # "tm3" 或 "classification"（带 ID_Set）
-MODEL = "generator"  # "selector" 或 "generator"（纯 DistilBART）
+MODEL = "selector"  # "selector" 或 "generator"（纯 DistilBART）
 
 # | 训练任务 | 最新记录轮数 | 最佳 checkpoint |
 # |---|---:|---|
@@ -22,7 +22,7 @@ MODEL = "generator"  # "selector" 或 "generator"（纯 DistilBART）
 # | forced，η=0.01，RL | 659 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.01_balanced_bce/rl/best.ckpt |
 # /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/pure_generator/best.ckpt
 # /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt
-CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.01_balanced_bce/rl/best.ckpt")
+CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl_kl0.02/best.ckpt")
 GENERATOR_CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/pure_generator/best.ckpt")
 BART = Path("/root/autodl-tmp/models/distilbart-cnn-12-6")
 MAX_NEW_TOKENS = 32  # Generator 生成长度，MIN_K、MAX_K 和 REQUIRE_QUESTION 只用于 Selector
@@ -31,14 +31,14 @@ BGE = Path("/root/autodl-tmp/models/bge-base-en-v1.5")
 DATASET = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/abcd/input/test.parquet")
 # Classification 示例：同时修改 TASK、CHECKPOINT 和 DATASET
 # DATASET = Path("/root/autodl-tmp/SemBenchmarkClassification/3k600/split_train3000_val600_seed42/test_idset_only.parquet")
-OUTPUT = Path("/root/autodl-tmp/abcd_selector_eval/generator")
+OUTPUT = Path("/root/autodl-tmp/abcd_selector_eval/question_forced/kl")
 
-OBSERVATIONS = [6,4]  # 例如 [4, 6]
-DELTAS = [0.07,0.01, 0.08]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
+OBSERVATIONS = [7]  # 例如 [4, 6]
+DELTAS = [0.08,0.1]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
 PAIRS = []          # 只跑指定组合时填写 [(4, 0.08), (6, 0.05)]，优先于两个列表
 MIN_K, MAX_K = 2,4
 TOP_K = 30
-REQUIRE_QUESTION = False  # Selector 测试强制至少一个当前问题关键词
+REQUIRE_QUESTION = True  # Selector 测试强制至少一个当前问题关键词
 GPU = 0
 MAX_SAMPLES = None  # None 跑全部，填 100 可先试跑
 JUDGE = "missing"   # TM3：missing 缺标时调用付费 Judge，off 只查本地标签

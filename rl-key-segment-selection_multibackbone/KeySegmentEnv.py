@@ -240,6 +240,8 @@ class KeySegmentEnv(RL4COEnvBase):
         ]
         if not idxs:
             idxs = [0]
+        if getattr(self.encoder, "prompt_tokens", False):
+            return self.encoder.render(row.metadata[f"prompt_{side}"], idxs, self.selected_text_separator)
         return self.selected_text_separator.join(segments[i] for i in idxs)
 
     def get_reward(self, td: TensorDict, actions: torch.Tensor) -> torch.Tensor:

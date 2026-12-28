@@ -2,6 +2,8 @@
 
 This guide runs **SemBenchmarkClassification** with either KeySelector alone or KeySelector plus a DistilBART summary. Both models use the same supervised warm-up (SFT) and then train independently with reinforcement learning (RL).
 
+[ABCD 配对训练指南：BGE 整段编码与逐 Token 选择](rl-key-segment-selection_multibackbone/README.md#bge-整段编码与逐-token-选择)
+
 ## 1. Prepare the data
 
 Start at the repository root in Bash. Use the Poetry environment in `vcahce/` with CUDA and the spaCy `en_core_web_sm` model installed. Run the remaining commands in the same shell.

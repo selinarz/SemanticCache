@@ -1,6 +1,10 @@
 stage=$1
 case "$stage" in labels|sft|selector|selector_kl|joint) ;; *) exit 2;; esac
-exec 8>"$run/$stage.lock"
+job="$stage"
+if [[ "${PAIR_PROMPT_TOKENS:-0}" == 1 && "$stage" == selector* ]]; then
+ job="${stage}_tokens"
+fi
+exec 8>"$run/$job.lock"
 flock -n 8 || exit 1
 for input in train_segments validation_segments train_pairs validation_pairs; do
  source_file="$shared/$input.jsonl"
@@ -8,8 +12,8 @@ for input in train_segments validation_segments train_pairs validation_pairs; do
  if [[ $stage == labels && ! -e "$run/$input.jsonl" ]]; then cp "$source_file" "$run/"; fi
  cmp "$source_file" "$run/$input.jsonl" || { echo "Changed input, use a new DATA_ROOT"; exit 1; }
 done
-test ! -e "$run/$stage.done" || { echo "Already finished $stage"; exit 0; }
-exec > >(tee -a "$run/$stage.log") 2>&1
+test ! -e "$run/$job.done" || { echo "Already finished $stage"; exit 0; }
+exec > >(tee -a "$run/$job.log") 2>&1
 train="$run/train_specificity_labeled.jsonl"
 val="$run/validation_specificity_labeled.jsonl"
 if [[ $stage == sft ]]; then test -s "$run/labels.done"; fi
@@ -44,6 +48,10 @@ extra=()
 if [[ "$stage" == selector_kl ]]; then
  output="$run/rl_kl0.02"
  extra=(--selector-kl-weight 0.02)
+fi
+if [[ "$job" != "$stage" ]]; then
+ output="${output}_tokens"
+ extra+=(--prompt-tokens)
 fi
 ckpt="$run/sft/best_validation_reward.ckpt"
 test -s "$ckpt"
@@ -102,4 +110,4 @@ joint)
   --early-stop-penalty 0
 ;;
 esac
-date -Is > "$run/$1.done"
+date -Is > "$run/$job.done"

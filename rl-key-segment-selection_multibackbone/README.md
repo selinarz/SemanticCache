@@ -7,6 +7,70 @@ with newlines, re-encoded by the frozen BGE model, and compared using direct cos
 discrete selection policy is trained with REINFORCE and a greedy self-critical baseline; a sigmoid
 calibrator is trained with BCE.
 
+## BGE 整段编码与逐 Token 选择
+
+在配对 RL 训练中启用 `PAIR_PROMPT_TOKENS=1`，启动脚本会传递 `--prompt-tokens`。省略开关或设为 `0` 时沿用原来的分段选择。开关适用于 `selector` 和 `selector_kl`。
+
+### 在当前 ABCD 实验上运行
+
+下面使用已完成 SFT 的 `forced` 副本，要求至少选一个当前问题中的候选（有可用候选时）。在同一个 Bash 终端中执行。可按需修改 GPU 编号。
+
+```bash
+experiment=/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced
+cd "$experiment/rl-key-segment-selection_multibackbone/classification"
+export DATA_ROOT="$experiment/data"
+export PYTHON=/root/SemanticCache/vcahce/.venv/bin/python
+export BGE=/root/autodl-tmp/models/bge-base-en-v1.5
+export GPU=0 BALANCED_BCE=1
+run="$DATA_ROOT/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce"
+```
+
+启动前检查。脚本会比较 prepared 与运行目录中的四份输入文件，即使 Token 模式直接读取原文，也需要保留这些文件。配对 JSONL 需要 `prompt_a`、`prompt_b`、`correct`（0 或 1），动态采样要求锚点有正负样本。
+
+```bash
+(
+  set -e
+  test -x "$PYTHON"
+  test -s "$BGE/config.json"
+  test -s "$run/sft.done"
+  test -s "$run/sft/best_validation_reward.ckpt"
+  for name in train_segments validation_segments train_pairs validation_pairs; do
+    cmp "$DATA_ROOT/pairwise/prepared/$name.jsonl" "$run/$name.jsonl"
+  done
+  echo "输入检查通过"
+)
+```
+
+看到“输入检查通过”后启动训练。默认使用已有的分段 SFT 权重初始化，训练 2000 轮，batch size 为 16，K 为 2–4。K 按子词位置计数。若达到上限仍未选到问题候选，强制选择逻辑可额外选一个。
+
+```bash
+PAIR_PROMPT_TOKENS=1 bash train_tm3.sh selector
+```
+
+如需 KL 版本，将最后的 `selector` 改为 `selector_kl`。原分段版本使用 `bash train_tm3.sh selector`。切换模式会使用不同的日志、锁、完成标记和输出目录。已有对应的完成标记时，脚本会跳过该任务。
+
+### 查看进度与结果
+
+在另一个终端先执行上面的环境设置，再运行以下命令。首轮结束后才会出现指标文件。
+
+```bash
+tail -n 20 "$run/selector_tokens.log"
+tail -n 2 "$run/rl_tokens/epoch_metrics.jsonl"
+```
+
+| 模式 | 日志（相对 `$run`） | 最优检查点 |
+| --- | --- | --- |
+| Token | `selector_tokens.log` | `rl_tokens/best.ckpt` |
+| Token + KL | `selector_kl_tokens.log` | `rl_kl0.02_tokens/best.ckpt` |
+| 原分段 | `selector.log` | `rl/best.ckpt` |
+
+### 编码与过滤规则
+
+- [prompt_tokens.py](prompt_tokens.py) 用冻结的 BGE 对每条原文编码，取各位置的隐藏向量。当前 BGE 窗口为 512 个 token（含特殊符号），超长输入保留末尾。原来的 300 个分段上限不适用于此模式。
+- 停用词参与编码。选择时按完整单词过滤，跳过词组条目、标点和对话标签，保留否定词及 `US`、`May`、`Will`。候选为空时回退到词汇位置，再回退到有效文本位置。
+- Pointer Network 逐步选择位置或 STOP。按原文顺序拼接结果，连续子词可还原为原词。例如同时选中 `ref` 和 `und` 时还原为 `refund`。
+- 此开关覆盖配对 RL 训练及其内部验证。在线回放尚未适配 Token 检查点，不能用原 spaCy 回放流程报告该模式的结果。
+
 ## Segment raw prompts first
 
 `segment_prompts.py` performs dialogue-aware Chinese lexical word segmentation with `jieba` before

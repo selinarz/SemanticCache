@@ -438,6 +438,8 @@ def parse_args() -> argparse.Namespace:
             "(default: 500). For example, 5 saves epochs 5, 10, 15, ..."
         ),
     )
+    parser.add_argument("--prompt-tokens", action="store_true",
+                        help="Encode raw prompt pairs with frozen BGE and point to token positions")
     return parser.parse_args()
 
 
@@ -556,16 +558,24 @@ def main() -> None:
         else output_dir / "train_error_audit.jsonl"
     )
 
+    token_encoder = None
+    if args.prompt_tokens:
+        if args.selector_mode != "keywords" or args.append_api_question_keywords or args.prompt_catalog_id_overrides:
+            raise ValueError("--prompt-tokens requires keyword mode and raw prompt pairs without catalog/API labels")
+        from prompt_tokens import PromptTokenEncoder
+        token_encoder = PromptTokenEncoder(args.embedding_model, args.max_segment_length).to(device)
+        print(f"Prompt token selection: BGE window={token_encoder.window}, keeping the suffix on overflow")
+
     def load_and_clean(path: str, split: str):
-        raw_rows = load_jsonl(path)
+        raw_rows = load_jsonl(path, prompt_candidates=token_encoder.candidates) if args.prompt_tokens else load_jsonl(path)
         raw_segments = sum(
             len(row.segments_a) + len(row.segments_b) for row in raw_rows
         )
-        cleaned_rows = clean_rows(
+        cleaned_rows = raw_rows if args.prompt_tokens else clean_rows(
             raw_rows, remove_stopwords=args.filter_stopwords_on_load
         )
         before_length_filter = len(cleaned_rows)
-        if args.max_segments_per_prompt > 0:
+        if not args.prompt_tokens and args.max_segments_per_prompt > 0:
             cleaned_rows = [
                 row for row in cleaned_rows
                 if len(row.segments_a) <= args.max_segments_per_prompt
@@ -621,7 +631,7 @@ def main() -> None:
     val_rows = load_and_clean(args.validation_jsonl, "validation")
     test_rows = load_and_clean(args.test_jsonl, "test") if args.test_jsonl else []
 
-    encoder = FrozenSegmentEncoder(args.embedding_model, max_length=args.max_segment_length).to(device)
+    encoder = token_encoder if args.prompt_tokens else FrozenSegmentEncoder(args.embedding_model, max_length=args.max_segment_length).to(device)
     env_kwargs = {
         "device": device,
         "max_k": args.max_k,
@@ -736,6 +746,7 @@ def main() -> None:
         epoch_metrics_log_path=epoch_metrics_log,
         train_error_audit_log_path=train_error_audit_log,
         selector_config={
+            **({"prompt_tokens": True, "prompt_window": token_encoder.window} if args.prompt_tokens else {}),
             "similarity_mode": args.similarity_mode,
             "max_segment_length": args.max_segment_length,
             "mode": args.selector_mode,

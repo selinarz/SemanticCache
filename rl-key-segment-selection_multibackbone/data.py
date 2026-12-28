@@ -232,7 +232,7 @@ def _segments(value: Any, field: str) -> list[str]:
     return result
 
 
-def load_jsonl(path: str | Path) -> list[SegmentPair]:
+def load_jsonl(path: str | Path, *, prompt_candidates=None) -> list[SegmentPair]:
     path = Path(path)
     try:
         objects = _load_json_objects(path)
@@ -243,6 +243,12 @@ def load_jsonl(path: str | Path) -> list[SegmentPair]:
     for row_no, obj in enumerate(objects, 1):
         if not isinstance(obj, dict):
             raise ValueError(f"{path}: object {row_no} must be a JSON object")
+        if prompt_candidates is not None:
+            for side in ("a", "b"):
+                prompt = obj.get(f"prompt_{side}")
+                if not isinstance(prompt, str) or not prompt.strip():
+                    raise ValueError(f"{path}: object {row_no}: missing prompt_{side}")
+                obj[f"segments_{side}"] = prompt_candidates(prompt).texts
         if "segments_a" not in obj or "segments_b" not in obj or "correct" not in obj:
             raise ValueError(
                 f"{path}: object {row_no}: required fields are segments_a, segments_b, correct"
