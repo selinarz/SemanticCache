@@ -42,7 +42,18 @@ class SummaryPolicy(nn.Module):
         inputs = self.tokenizer(
             prompts, padding=True, truncation=True,
             max_length=self.max_input_tokens, return_tensors="pt",
-        ).to(model.device)
+        )
+        # Some DistilBART tokenizers expose an added mask token that was
+        # never included in the checkpoint's embedding table.
+        vocabulary_size = model.get_input_embeddings().num_embeddings
+        input_ids = inputs["input_ids"]
+        invalid_ids = (input_ids < 0) | (input_ids >= vocabulary_size)
+        if invalid_ids.any():
+            unknown_id = self.tokenizer.unk_token_id
+            if unknown_id is None or not 0 <= unknown_id < vocabulary_size:
+                raise ValueError("Summary tokenizer has no in-vocabulary unknown token")
+            inputs["input_ids"] = input_ids.masked_fill(invalid_ids, unknown_id)
+        inputs = inputs.to(model.device)
         config = model.config
         generation = GenerationConfig(
             decoder_start_token_id=config.decoder_start_token_id,

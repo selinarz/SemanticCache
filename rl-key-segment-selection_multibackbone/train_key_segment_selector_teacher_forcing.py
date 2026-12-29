@@ -543,6 +543,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--embedding-model", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--resume-checkpoint", type=Path)
     parser.add_argument(
         "--label-field",
         default="gold_keyword_indices",
@@ -700,7 +701,36 @@ def main() -> None:
     best_validation_loss_epoch = 0
     stale_epochs = 0
 
-    for epoch in range(1, args.epochs + 1):
+    start_epoch = 1
+    if args.resume_checkpoint:
+        checkpoint = torch.load(args.resume_checkpoint, map_location="cpu", weights_only=False)
+        policy.load_state_dict(checkpoint["selector_state_dict"])
+        optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        start_epoch = checkpoint["epoch"] + 1
+        best_f1 = checkpoint["metrics"]["f1"]
+        best_validation_loss = checkpoint["metrics"]["loss"]
+        best_validation_loss_epoch = checkpoint["epoch"]
+        if reward_pairs:
+            best_reward = checkpoint["metrics"]["reward"]
+            best_reward_epoch = checkpoint["epoch"]
+        for metric in ("f1", "loss", "reward"):
+            path = args.output_dir / f"best_validation_{metric}.ckpt"
+            if path.is_file():
+                best = torch.load(path, map_location="cpu", weights_only=False)
+                if metric == "f1":
+                    best_f1 = max(best_f1, best["metrics"]["f1"])
+                    if not reward_pairs:
+                        stale_epochs = max(0, start_epoch - 1 - best["epoch"])
+                elif metric == "loss" and best["metrics"]["loss"] <= best_validation_loss:
+                    best_validation_loss = best["metrics"]["loss"]
+                    best_validation_loss_epoch = best["epoch"]
+                elif metric == "reward" and reward_pairs and best["metrics"]["reward"] >= best_reward:
+                    best_reward = best["metrics"]["reward"]
+                    best_reward_epoch = best["epoch"]
+                    stale_epochs = max(0, start_epoch - 1 - best["epoch"])
+        print(f"Resuming SFT at epoch {start_epoch} from {args.resume_checkpoint}", flush=True)
+
+    for epoch in range(start_epoch, args.epochs + 1):
         policy.train()
         train_loss = 0.0
         batches = 0

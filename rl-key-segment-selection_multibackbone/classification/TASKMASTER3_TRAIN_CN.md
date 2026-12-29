@@ -173,3 +173,14 @@ test -s "$run/sft/best_validation_reward.ckpt"
 两项 SHA-256 校验对应原机实际使用的训练和验证标签。SFT 使用 2,844 条训练样本、398 条验证样本，batch size 32，embedding batch size 256，学习率 1e-5，weight decay 1e-4，梯度裁剪 1，200 epochs，patience 200，seed 42。Selector 隐层维度 256、2 层、4 个注意力头。标签选择 2–4 个关键词，η=0.003。验证 reward 用空格拼接关键词后计算 concatenated cosine。
 
 Joint 取验证 reward 最高的 SFT checkpoint。原机该文件的 SHA-256 为 `b894a2375d9f25b47297864f8cdb4f08d598b2cc632fd5c3ad4bc78e7a871554`，可用于校验复制的权重。跨机器重新训练可复用相同标签和超参数，GPU 与软件版本可能影响最终权重。
+
+### 可选的生成内容语义约束
+
+默认关闭。沿用上文的环境和数据配置，按需为单次训练开启。开关不会改变输出目录，做对照实验时请使用独立的 DATA_ROOT，避免复用之前的完成标记或覆盖检查点。
+
+```bash
+SEMANTIC_REWARD=1 bash train_tm3.sh generator
+SEMANTIC_REWARD=1 bash train_tm3.sh joint
+```
+
+直接调用 Python 训练入口时也可加 `--semantic-reward`。冻结的 BGE 比较当前问题与生成文本，奖励扣除 `0.5 * max(0, 0.6 - similarity)`。Generator 使用锚点的相似度，验证仍按原 BCE 选模型。Joint 先对配对两侧的相似度取平均，再计算惩罚。仅训练 Selector 时不使用这个开关。

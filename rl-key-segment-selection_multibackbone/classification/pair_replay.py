@@ -20,6 +20,7 @@ class Feedback:
     def lookup(self, target, candidate):
         key = (self.keys[target], self.keys[candidate])
         if key not in self.edges and self.online:
+            fallback_count = self.online.stats.get("judge_content_policy_fallback", 0)
             try:
                 label = self.online.judge(*key)
             except Exception as exc:
@@ -31,7 +32,10 @@ class Feedback:
             with (self.output / "online_pairs.jsonl").open("a") as f:
                 print(json.dumps(dict(target_state_id=key[0], candidate_state_id=key[1],
                                       acceptable=label, symmetric=True, model=self.online.model,
-                                      mode=self.online.mode)), file=f)
+                                      mode=self.online.mode,
+                                      content_policy_fallback=self.online.stats.get(
+                                          "judge_content_policy_fallback", 0
+                                      ) > fallback_count)), file=f)
         if key not in self.edges:
             missing = self.output / "missing_pairs.jsonl"
             missing.write_text(json.dumps(dict(target_state_id=key[0], candidate_state_id=key[1],

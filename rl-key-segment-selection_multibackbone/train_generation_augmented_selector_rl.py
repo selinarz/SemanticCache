@@ -15,6 +15,7 @@ import torch
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 
 import train_key_segment_selector_rl4co as selector_training
+from semantic_reward import add_semantic_switch, semantic_penalty, semantic_similarity
 from KeySegmentPolicy import KeySegmentRL4COPolicy
 from KeySegmentREINFORCE import KeySegmentREINFORCE
 from generation_augmented_selector import DEFAULT_SUMMARY_MODEL, SummaryPolicy, combine_key
@@ -74,7 +75,7 @@ class JointReward:
 
 class GenerationAugmentedPolicy(KeySegmentRL4COPolicy):
     def __init__(self, *args, summary_model, summary_max_new_tokens, resume=False,
-                 reference_kl_weight=0.02, **kwargs):
+                 reference_kl_weight=0.02, semantic_reward=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.summary_model = summary_model
         self.summary_policy = SummaryPolicy(
@@ -86,6 +87,7 @@ class GenerationAugmentedPolicy(KeySegmentRL4COPolicy):
         self.reference = AutoModelForSeq2SeqLM.from_pretrained(summary_model)
         self.reference.requires_grad_(False).eval()
         self.reference_kl_weight = reference_kl_weight
+        self.semantic_reward = semantic_reward
 
     def forward(self, td, env=None, phase="train", select_best=False, **kwargs):
         sample = phase == "train" and not select_best and kwargs.get("decode_type") != "greedy"
@@ -96,6 +98,11 @@ class GenerationAugmentedPolicy(KeySegmentRL4COPolicy):
             output["log_likelihood"] = output["log_likelihood"] + joint_env.log_likelihood
         output["summary_kl"] = joint_env.kl
         output["summary_repetition"] = joint_env.repetition
+        if self.semantic_reward:
+            prompts, _, summaries = joint_env.outputs
+            similarity = semantic_similarity(env.encoder, prompts, summaries, env.compute_device)
+            left, right = similarity.chunk(2)
+            output["summary_semantic_similarity"] = (left + right) / 2
         if phase == "val":
             output["summary_outputs"] = joint_env.outputs
         return output
@@ -129,6 +136,9 @@ class JointREINFORCE(KeySegmentREINFORCE):
         repetition = policy_out.get("summary_repetition")
         if repetition is not None:
             reward = reward - self.joint_options["summary_repeat_weight"] * repetition.reshape_as(reward)
+        similarity = policy_out.get("summary_semantic_similarity")
+        if similarity is not None:
+            reward = reward - semantic_penalty(similarity).reshape_as(reward)
         return reward, bce, shortfall, contrastive
 
     def calculate_loss(self, td, batch, policy_out, reward=None, log_likelihood=None):
@@ -313,6 +323,7 @@ def main():
     parser.add_argument("--summary-max-new-tokens", type=int, default=32)
     parser.add_argument("--summary-lr", type=float, default=1e-6)
     parser.add_argument("--summary-kl-weight", type=float, default=0.02)
+    add_semantic_switch(parser)
     parser.add_argument("--summary-repeat-weight", type=float, default=0.1)
     parser.add_argument("--summary-audit-size", type=int, default=24)
     parser.add_argument("--summary-max-collapse-fraction", type=float, default=0.5)
@@ -334,6 +345,10 @@ def main():
         if k not in {"summary_model", "summary_max_new_tokens", "no_validation_comparisons"}
     }
 
+    # Preserve the original checkpoint options when disabled.
+    if not summary_args.semantic_reward:
+        options.pop("semantic_reward")
+
     with patch.object(sys, "argv", [sys.argv[0], *remaining]):
         args = selector_training.parse_args()
     if args.selector_mode != "keywords":
@@ -345,6 +360,7 @@ def main():
             summary_max_new_tokens=summary_args.summary_max_new_tokens,
             resume=args.resume_checkpoint is not None,
             reference_kl_weight=summary_args.summary_kl_weight,
+            semantic_reward=summary_args.semantic_reward,
             **kwargs,
         )
 

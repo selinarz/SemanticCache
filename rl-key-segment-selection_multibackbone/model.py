@@ -301,6 +301,7 @@ class SegmentPointerPolicy(nn.Module):
         # segment; otherwise the policy is forced to STOP at the normal limit.
         allow_supplemental_step = bool(
             require_one_from_mask
+            and os.getenv("KEY_SELECTOR_STRICT_QUESTION_BUDGET") != "1"
             and max_k is not None
             and max_k > 0
             and base_max_steps < count
