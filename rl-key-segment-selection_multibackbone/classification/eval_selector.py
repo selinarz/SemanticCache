@@ -7,44 +7,41 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
 import time
 TASK = "tm3"  # "tm3" 或 "classification"（带 ID_Set）
-MODEL = "selector"  # "selector" 或 "generator"（纯 DistilBART）
-
-# | 训练任务 | 最新记录轮数 | 最佳 checkpoint |
-# |---|---:|---|
-# | pure_generator | 536 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/pure_generator/best.ckpt |
-# | forced，η=0.003，RL | 956 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt |
-# | 非 forced，η=0.003，RL | 999 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt |
-# | forced，η=0.003，k=2–6 | 912 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl_k2_6/best.ckpt |
-# | forced，η=0.003，KL=0.02 | 882 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl_kl0.02/best.ckpt |
-# | forced，η=0.0003，RL | 670 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.0003_balanced_bce/rl/best.ckpt |
-# | forced，η=0.01，RL | 659 | /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.01_balanced_bce/rl/best.ckpt |
-# /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/pure_generator/best.ckpt
-# /root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt
-CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl_kl0.02/best.ckpt")
-GENERATOR_CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/runs/pure_generator/best.ckpt")
+MODEL = "base"  # "selector" 或 "generator"（纯 DistilBART）
+# /root/autodl-tmp/tm3_online_BnwOWK/selector_kl.ckpt"
+# /root/autodl-tmp/tm3-question/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt"
+CHECKPOINT = Path("/root/autodl-tmp/tm3-question/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt"
+)
+GENERATOR_CHECKPOINT = Path("/root/Multi-Turn-Semantic-Caching/tm3_all_2844_398_1960/pairwise/runs/pure_generator/best.ckpt")
 BART = Path("/root/autodl-tmp/models/distilbart-cnn-12-6")
 MAX_NEW_TOKENS = 32  # Generator 生成长度，MIN_K、MAX_K 和 REQUIRE_QUESTION 只用于 Selector
 BGE = Path("/root/autodl-tmp/models/bge-base-en-v1.5")
-# TM3 使用同目录的 *_pairs.jsonl（如有）；JUDGE="missing" 时由在线 Judge 补标。
-DATASET = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/abcd/input/test.parquet")
+# TM3 的同目录需有同名的 *_pairs.jsonl，例如 test_pairs.jsonl。
+DATASET = Path("/root/Multi-Turn-Semantic-Caching/tm3_all_2844_398_1960/pairwise/input/test.parquet")
 # Classification 示例：同时修改 TASK、CHECKPOINT 和 DATASET
 # DATASET = Path("/root/autodl-tmp/SemBenchmarkClassification/3k600/split_train3000_val600_seed42/test_idset_only.parquet")
-OUTPUT = Path("/root/autodl-tmp/abcd_selector_eval/question_forced/kl")
+OUTPUT = Path("/root/autodl-tmp/selector_eval/base")
 
-OBSERVATIONS = [7]  # 例如 [4, 6]
-DELTAS = [0.08,0.1]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
+OBSERVATIONS = [3]  # 例如 [4, 6]
+DELTAS = [0.15,0.18,0.2]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
+
 PAIRS = []          # 只跑指定组合时填写 [(4, 0.08), (6, 0.05)]，优先于两个列表
 MIN_K, MAX_K = 2,4
 TOP_K = 30
-REQUIRE_QUESTION = True  # Selector 测试强制至少一个当前问题关键词
+REQUIRE_QUESTION = False  # Selector 测试强制至少一个当前问题关键词
 GPU = 0
 MAX_SAMPLES = None  # None 跑全部，填 100 可先试跑
 JUDGE = "missing"   # TM3：missing 缺标时调用付费 Judge，off 只查本地标签
+
 JUDGE_API_LIMIT = 1000000  # 每次回放最多的新 Judge 请求数，TM3_API_LIMIT 环境变量可覆盖
 MAX_RETRIES = 3 # 每组首次失败后最多重跑几次
 RETRY_DELAY_SECONDS = 10
+
+JUDGE_RETRIES = 5  # 同一请求失败后最多再试几次，0 关闭重试
+
 JUDGE_CONFIG = Path("/root/config.json")  # 文件内含 API_KEY，也可设置 GR_API_KEY
 # ---------- 配置结束 ----------
 
@@ -62,7 +59,9 @@ PYTHON = VCACHE / ".venv/bin/python"
 # BART = Path("/data1/zhengzishan/models/distilbart-cnn-12-6")
 # MAX_NEW_TOKENS = 32  # 纯 Generator 的生成上限。Joint 从 checkpoint 读取
 # BGE = Path("/data2/zhengzishan/models/bge-base-en-v1.5")
+
 # # TM3 使用同目录的 *_pairs.jsonl（如有）；JUDGE="missing" 时由在线 Judge 补标。
+
 # DATASET = TM3_ROOT / "pairwise/input/test.parquet"
 # # Classification 示例：同时修改 TASK、CHECKPOINT 和 DATASET
 # # DATASET = Path("/root/autodl-tmp/SemBenchmarkClassification/3k600/split_train3000_val600_seed42/test_idset_only.parquet")
@@ -135,8 +134,14 @@ def main():
         if JUDGE == "off" and not pairs_file.is_file():
             raise FileNotFoundError(f"{pairs_file}：JUDGE=off 需要本地标签")
         entry = [str(HERE / "pair_replay.py"), "base_full_prompt" if MODEL == "base" else MODEL]
+
         env.update(TM3_ONLINE=JUDGE, TM3_PLOTS="1")
         env.setdefault("TM3_API_LIMIT", str(JUDGE_API_LIMIT))
+
+        if type(JUDGE_RETRIES) is not int or JUDGE_RETRIES < 0:
+            raise ValueError("JUDGE_RETRIES 应为非负整数")
+        env.update(TM3_ONLINE=JUDGE, TM3_PLOTS="1", TM3_JUDGE_RETRIES=str(JUDGE_RETRIES))
+
         if JUDGE != "off" and not env.get("GR_API_KEY"):
             env["TM3_CONFIG"] = str(JUDGE_CONFIG.resolve())
     elif MODEL == "generator":
@@ -171,6 +176,7 @@ def main():
         if MAX_SAMPLES:
             command.extend(["--max-samples", str(MAX_SAMPLES)])
 
+
         failed = []
         for ob, delta, folder in pending:
             for attempt in range(MAX_RETRIES + 1):
@@ -201,6 +207,7 @@ def main():
 
         if failed:
             raise SystemExit(f"以下参数组重试后仍失败：{', '.join(failed)}。结果目录 {output}")
+
 
 
 if __name__ == "__main__":

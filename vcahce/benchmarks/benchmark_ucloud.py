@@ -531,6 +531,14 @@ class KeySegmentSelectorEmbeddingEngine:
                 if segment.strip() not in self._selector_stopwords
             ]
         segments = [segment.strip() for segment in segments if segment.strip()]
+        if self._require_question_keyword:
+            matches = list(re.finditer(r"\[当前问题\]\s*[:：]\s*", selector_input))
+            question = selector_input[matches[-1].end():] if matches else selector_input
+            if not any(segment.casefold() in question.casefold() for segment in segments):
+                words = re.findall(r"\w+(?:['’\-]\w+)*", question)
+                segments.extend(dict.fromkeys(words))
+                if not words:
+                    raise ValueError("当前问题没有可选择的关键词")
         if not segments:
             # A query containing only stopwords has no selectable keyword.
             # Use its ordinary BGE embedding without reintroducing filtered
