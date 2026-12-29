@@ -54,6 +54,7 @@ def main():
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--reviewed-pairs", action="store_true")
     parser.add_argument("--check-pairs", action="store_true")
+    parser.add_argument("--warm-start", type=Path)
     add_semantic_switch(parser)
     args = parser.parse_args()
     if args.check_pairs and not args.reviewed_pairs:
@@ -102,6 +103,14 @@ def main():
         rng.setstate(state["random"])
         torch.cuda.set_rng_state(state["cuda"])
         start, best, baseline = state["epoch"]+1, state["best"], state["baseline"]
+        del state
+    elif args.warm_start:
+        state = torch.load(args.warm_start, map_location="cpu", weights_only=False)
+        policy.model.load_state_dict(state["generator"])
+        cal.load_state_dict(state["calibrator"])
+        start = state["epoch"] + 1
+        best = -float("inf")
+        print(f"Loaded Generator weights, starting epoch {start} with fresh optimizers")
         del state
 
     @torch.no_grad()

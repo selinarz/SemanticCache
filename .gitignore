@@ -37,3 +37,4 @@ vcahce/benchmarks/results/
 /docs/keyselector/keyselector_evaluation_pipeline.png
 /docs/keyselector/keyselector_evaluation_pipeline.svg
 vcahce/.venv
+experiments/

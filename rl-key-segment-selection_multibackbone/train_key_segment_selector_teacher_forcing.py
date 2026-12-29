@@ -429,11 +429,22 @@ def evaluate_pair_reward(
     selected_vectors = {}
     separator = {"space": " ", "direct": "", "newline": "\n"}[args.reward_concat]
     for batch in loader:
+        required_mask = None
+        if args.require_question_keyword:
+            required_mask = torch.zeros_like(batch["valid_mask"], device=device)
+            for i, example in enumerate(batch["examples"]):
+                flags = (batch["question_flags"][i] if "question_flags" in batch
+                         else question_segment_flags(example.segments, example.prompt))
+                if not any(flags):
+                    raise ValueError(f"No current-question candidate for {example.key}")
+                required_mask[i, :len(flags)] = torch.tensor(flags, device=device)
         selection = policy.select(
             batch["embeddings"].to(device),
             batch["valid_mask"].to(device),
             max_k=max_k,
             min_k=args.reward_min_k,
+            required_mask=required_mask,
+            require_one_from_mask=args.require_question_keyword,
             greedy=True,
         )
         if args.similarity_mode == "segment_maxsim":
