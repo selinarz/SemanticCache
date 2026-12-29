@@ -34,7 +34,7 @@ DATASET = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pair
 OUTPUT = Path("/root/autodl-tmp/abcd_selector_eval/question_forced/kl")
 
 OBSERVATIONS = [7]  # 例如 [4, 6]
-DELTAS = [0.08,0.1]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
+DELTAS = [0.07,0.75,0.065]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
 PAIRS = []          # 只跑指定组合时填写 [(4, 0.08), (6, 0.05)]，优先于两个列表
 MIN_K, MAX_K = 2,4
 TOP_K = 30
