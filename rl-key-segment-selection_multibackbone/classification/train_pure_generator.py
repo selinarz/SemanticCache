@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 from torch.nn import functional as F
 from generation_augmented_selector import SummaryPolicy
+from semantic_reward import add_semantic_switch, semantic_penalty, semantic_similarity
 from model import FrozenSegmentEncoder, SigmoidCalibrator
 
 
@@ -53,6 +54,7 @@ def main():
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--reviewed-pairs", action="store_true")
     parser.add_argument("--check-pairs", action="store_true")
+    add_semantic_switch(parser)
     args = parser.parse_args()
     if args.check_pairs and not args.reviewed_pairs:
         parser.error("--check-pairs requires --reviewed-pairs")
@@ -153,6 +155,10 @@ def main():
             bce = F.binary_cross_entropy_with_logits(logits, logits.new_tensor([[1.,0.]]*4), reduction="none")
             rep = logits.new_tensor([repeat(t) for t in z]).reshape(4,3)
             rewards = -bce.detach() - .1*(rep[:,:1]+rep[:,1:])/2
+            if args.semantic_reward:
+                # Each anchor contributes to both the positive and negative pair.
+                similarity = semantic_similarity(encoder, batch[::3], z[::3], device)
+                rewards = rewards - semantic_penalty(similarity[:, None])
             ll = logp.reshape(4,3)
             advantage = rewards - (baseline if baseline is not None else 0.)
             loss = -(advantage*(ll[:,:1]+ll[:,1:])).mean()+.02*kl+bce.mean()
