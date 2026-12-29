@@ -466,6 +466,12 @@ class KeySegmentSelectorEmbeddingEngine:
 
     @torch.no_grad()
     def _encode(self, texts: list[str], *, max_length=None):
+        batch_size = int(os.environ.get("VCACHE_BGE_ENCODE_BATCH_SIZE", "0"))
+        if batch_size > 0 and len(texts) > batch_size:
+            return self._torch.cat([
+                self._encode(texts[start:start + batch_size], max_length=max_length)
+                for start in range(0, len(texts), batch_size)
+            ])
         options = {"max_length": max_length} if max_length is not None else {}
         inputs = self._base.tokenizer(texts, padding=True, truncation=True, return_tensors="pt", **options)
         inputs = {key: value.to(self._device) for key, value in inputs.items()}

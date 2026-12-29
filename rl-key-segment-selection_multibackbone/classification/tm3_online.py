@@ -33,7 +33,7 @@ class OnlineJudge:
         if not isinstance(key, str) or not key.strip():
             raise ValueError("Missing GreatRouter API_KEY")
         self.client = OpenAI(api_key=key.strip(),
-                             base_url="https://endpoint.wendalog.com",
+                             base_url=os.getenv("TM3_BASE_URL", "https://endpoint.wendalog.com"),
                              timeout=100, max_retries=2)
         path = dataset.parent.parent / "tm3_online.sqlite"
         self.db = sqlite3.connect(path, timeout=60)
@@ -47,6 +47,13 @@ class OnlineJudge:
         if row:
             self.stats[kind + "_cached"] += 1
             return json.loads(row[0])
+        refusal_key = "content_policy:" + key
+        if kind == "judge" and self.db.execute(
+            "SELECT 1 FROM results WHERE k=?", (refusal_key,)
+        ).fetchone():
+            self.stats["judge_content_policy_fallback"] += 1
+            self.stats["judge_content_policy_cached"] += 1
+            return False
         from openai import APIConnectionError, APIStatusError
         for attempt in range(self.retries + 1):
             try:
@@ -54,6 +61,14 @@ class OnlineJudge:
                 break
             except (APIConnectionError, APIStatusError, InvalidReply, json.JSONDecodeError) as exc:
                 status = getattr(exc, "status_code", None)
+                if (kind == "judge" and status == 400
+                        and exc.code == "GR_CONTENT_POLICY_VIOLATION"):
+                    with self.db:
+                        self.db.execute(
+                            "INSERT OR IGNORE INTO results VALUES (?,?)", (refusal_key, "false")
+                        )
+                    self.stats["judge_content_policy_fallback"] += 1
+                    return False
                 if status is not None and status < 500 and status not in (408, 409, 429):
                     raise
                 if attempt >= self.retries or self.stats["requests"] >= self.limit:

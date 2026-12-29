@@ -2,11 +2,17 @@ stage=$1
 case "$stage" in labels|sft|selector|selector_kl|joint) ;; *) exit 2;; esac
 job="$stage"
 token_flags=()
+question_flags=()
+required_indices=()
 if [[ "${PAIR_PROMPT_TOKENS:-0}" == 1 ]]; then
- [[ "$stage" != joint && "$mode" == concatenated_cosine ]] || exit 2
+ [[ "$mode" == concatenated_cosine ]] || exit 2
  run="$run/token_pipeline"
  mkdir -p "$run"
  token_flags=(--prompt-tokens)
+fi
+if [[ "${PAIR_REQUIRE_QUESTION:-0}" == 1 ]]; then
+ question_flags=(--require-question-keyword)
+ required_indices=(--required-indices-field question_indices)
 fi
 exec 8>"$run/$job.lock"
 flock -n 8 || exit 1
@@ -30,12 +36,15 @@ if [[ ${BALANCED_BCE:-0} == 1 ]]; then balance_flags=(--balanced-bce); fi
 for subset in validation train; do
  "$py" "$kit/pair_run.py" labels "$run/${subset}_pairs.jsonl" "${token_flags[@]}" --embedding-model "$embed" "${balance_flags[@]}" \
    --input "$run/${subset}_segments.jsonl" --output "$run/${subset}_specificity_labeled.jsonl" \
-   --device "${PAIR_DEVICE:-cuda}" --batch-size 256 --similarity-mode "$mode" --eta "$eta" --min-keywords 2 --max-keywords 4 --seed 42
+   --device "${PAIR_DEVICE:-cuda}" --batch-size 256 --similarity-mode "$mode" --eta "$eta" "${required_indices[@]}" --min-keywords 2 --max-keywords 4 --seed 42
 done
 ;;
 sft)
-
-"$py" "$code/train_key_segment_selector_teacher_forcing.py" "${token_flags[@]}" \
+sft_resume=()
+if [[ -n "${PAIR_SFT_RESUME_CHECKPOINT:-}" ]]; then
+ sft_resume=(--resume-checkpoint "$PAIR_SFT_RESUME_CHECKPOINT")
+fi
+"$py" "$code/train_key_segment_selector_teacher_forcing.py" "${token_flags[@]}" "${question_flags[@]}" "${sft_resume[@]}" \
   --train-jsonl "$train" --validation-jsonl "$val" \
   --validation-reward-pairs "$run/validation_pairs.jsonl" --similarity-mode "$mode" --reward-min-k 2 --reward-concat space \
   --label-field llm_prompt_keyword_indices --embedding-model "$embed" --output-dir "$run/sft" \
@@ -64,7 +73,7 @@ PYTHONPATH="$code:$PYTHONPATH" "$py" "$kit/pair_run.py" selector \
   --output-dir "$output" --device "${PAIR_DEVICE:-cuda}" --selector-init-checkpoint "$ckpt" "${extra[@]}" \
   --selector-mode keywords --selector-architecture native_transformer --hidden-dim 256 --encoder-layers 2 --attention-heads 4 \
   --lr 1e-5 --gradient-clip-val 1 --precision 32-true --batch-size 16 --entropy-weight 0.0001 \
-  --min-k 2 --max-k 4 --epochs 2000 --patience 2000 --seed 42 \
+  "${question_flags[@]}" --min-k 2 --max-k 4 --epochs 2000 --patience 2000 --seed 42 \
   --selection-length-penalty 0 --generic-word-penalty 0 --selection-count-target-ratio 0 \
   --early-stop-penalty 0 --no-filter-stopwords-on-load --similarity-mode "$mode" \
   --space-concat-selected-keywords --dynamic-prompt-pair-sampling --dynamic-anchor-draws-per-epoch 1000 \
@@ -72,7 +81,11 @@ PYTHONPATH="$code:$PYTHONPATH" "$py" "$kit/pair_run.py" selector \
 
 ;;
 joint)
-"$py" "$kit/pair_run.py" joint \
+joint_extra=()
+if [[ ${#token_flags[@]} -gt 0 ]]; then
+ joint_extra=(--no-save-every-epoch-checkpoint --train-error-audit-log "$run/joint/train_error_audit.jsonl.gz")
+fi
+"$py" "$kit/pair_run.py" joint "${token_flags[@]}" "${question_flags[@]}" "${joint_extra[@]}" \
   --selector-init-checkpoint "$run/sft/best_validation_reward.ckpt" \
   --train-jsonl "$run/train_pairs.jsonl" \
   --validation-jsonl "$run/validation_pairs.jsonl" \
@@ -91,7 +104,7 @@ joint)
   --hidden-dim 256 \
   --encoder-layers 2 \
   --attention-heads 4 \
-  --batch-size 4 \
+  --batch-size "${PAIR_JOINT_BATCH_SIZE:-4}" \
   --lr 1e-5 \
   --gradient-clip-val 1 \
   --entropy-weight 0.0001 \
