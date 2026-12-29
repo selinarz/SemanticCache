@@ -96,6 +96,10 @@ def training_segmenter(module, profile):
     def segment(text, **kwargs):
         if kwargs["remove_stopwords"]:
             raise ValueError("generic stopword filtering must be disabled")
+        # Each section may supply just one candidate in constrained decoding.
+        if kwargs.get("forced_section"):
+            return module.segment_prompt(text, granularity="word",
+                word_tokenizer="spacy-noun-chunks", keep_section=False, remove_stopwords=False)
         for tokenizer in ("spacy-noun-chunks", "spacy"):
             terms = [t for t in module.segment_prompt(text, granularity="word",
                 word_tokenizer=tokenizer, keep_section=False, remove_stopwords=False)
@@ -104,3 +108,34 @@ def training_segmenter(module, profile):
                 return terms
         return module.segment_prompt(text, granularity="word", word_tokenizer="spacy")
     return segment
+
+
+def forced_question_candidates(prompt, segment):
+    """Return candidates and a positional mask. Only the policy selects words."""
+    markers = list(re.finditer(r"\[当前问题\]\s*[:：]?\s*", prompt))
+    history, question = ("", prompt) if not markers else (
+        prompt[:markers[-1].start()], prompt[markers[-1].end():]
+    )
+    history_terms = segment(history) if history.strip() else []
+    # A short question may trigger the training segmenter's unfiltered fallback.
+    # Recheck it here, independently of the number of history candidates.
+    def words(text):
+        return re.findall(r"\w+(?:['’\-]\w+)*", text)
+
+    def informative(term):
+        if term.casefold() in {"'s", "’s", "'re", "'ve", "'ll", "'d", "'m"}:
+            return False
+        return any(w in PROPER_SPELLINGS or w.casefold() not in STOPWORDS
+                   or w.casefold() in {"no", "not"} for w in words(term))
+
+    history_terms = [term for term in history_terms if informative(term)]
+    terms = [term for term in segment(question) if informative(term)]
+    if not terms:
+        raw = words(question)
+        terms = list(dict.fromkeys(w for w in raw if informative(w)))
+        # Only a question with no content words can use function words.
+        if not terms:
+            terms = list(dict.fromkeys(raw))
+    if not terms:
+        raise ValueError("当前问题没有可选择的关键词")
+    return history_terms + terms, [False] * len(history_terms) + [True] * len(terms)

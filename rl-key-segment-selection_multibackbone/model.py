@@ -274,6 +274,7 @@ class SegmentPointerPolicy(nn.Module):
         require_one_from_mask: bool = False,
         distinct_group_ids: torch.Tensor | None = None,
         reference: SegmentPointerPolicy | None = None,
+        strict_question_budget: bool = False,
     ) -> Selection:
         batch, count, dim = embeddings.shape
         encoded = self._contextualize(embeddings, valid_mask)
@@ -301,6 +302,7 @@ class SegmentPointerPolicy(nn.Module):
         # segment; otherwise the policy is forced to STOP at the normal limit.
         allow_supplemental_step = bool(
             require_one_from_mask
+            and not strict_question_budget
             and os.getenv("KEY_SELECTOR_STRICT_QUESTION_BUDGET") != "1"
             and max_k is not None
             and max_k > 0

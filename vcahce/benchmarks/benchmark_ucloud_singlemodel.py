@@ -30,9 +30,9 @@ import torch
 
 
 if __package__:
-    from .selector_tokenizer import benchmark_segmenter, configure_selector_filter, training_segmenter
+    from .selector_tokenizer import benchmark_segmenter, configure_selector_filter, forced_question_candidates, training_segmenter
 else:
-    from selector_tokenizer import benchmark_segmenter, configure_selector_filter, training_segmenter
+    from selector_tokenizer import benchmark_segmenter, configure_selector_filter, forced_question_candidates, training_segmenter
 
 
 BENCHMARKS_DIR = Path(__file__).resolve().parent
@@ -224,19 +224,22 @@ class KeySegmentSelectorEmbeddingEngine:
         selector_input, api_question_keywords, selection_scope = self._selector_input(key)
         # At inference time do not inject [历史]/[当前问题] prefixes into the
         # selector input or into the re-encoded concatenated text.
-        segments = self._segment_prompt(
-            selector_input, granularity="word", word_tokenizer=self._word_tokenizer, keep_section=False,
-            remove_stopwords=self._remove_stopwords,
-        )
-        # Defense in depth: filter once more in the benchmark adapter. This
-        # prevents stale JSON/candidate data or module-import ambiguity from
-        # allowing obvious stopwords (e.g. 吗) into selector actions.
-        if self._remove_stopwords:
-            segments = [
-                segment for segment in segments
-                if segment.strip() not in self._selector_stopwords
-            ]
-        segments = [segment.strip() for segment in segments if segment.strip()]
+        def segment(text):
+            terms = self._segment_prompt(
+                text, granularity="word", word_tokenizer=self._word_tokenizer,
+                keep_section=False, remove_stopwords=self._remove_stopwords,
+                **({"forced_section": True} if force_question and self._filter_profile != "standard" else {}),
+            )
+            return [t.strip() for t in terms if t.strip() and
+                    (not self._remove_stopwords or t.strip() not in self._selector_stopwords)]
+
+        force_question = self._require_question_keyword and not self._history_only_with_api_question_keywords
+        required_mask = None
+        if force_question:
+            segments, flags = forced_question_candidates(selector_input, segment)
+            required_mask = self._torch.tensor([flags], dtype=self._torch.bool, device=self._device)
+        else:
+            segments = segment(selector_input)
         if not segments:
             # A query containing only stopwords has no selectable keyword.
             # Use its ordinary BGE embedding without reintroducing filtered
@@ -264,13 +267,13 @@ class KeySegmentSelectorEmbeddingEngine:
             self._max_k,
             greedy=True,
             min_k=self._min_k,
-            required_mask=self._question_mask(selector_input, segments),
-            require_one_from_mask=(
-                self._require_question_keyword
-                and not self._history_only_with_api_question_keywords
-            ),
+            required_mask=required_mask,
+            require_one_from_mask=force_question,
+            **({"strict_question_budget": True} if force_question else {}),
         )
         indices = sorted({int(i) for i, keep in zip(selection.indices[0].tolist(), selection.selected_mask[0].tolist()) if keep})
+        if force_question and not any(flags[i] for i in indices):
+            raise RuntimeError("Selector did not select a current-question candidate")
         selected_keywords = [segments[i] for i in indices] or [segments[0]]
         if api_question_keywords:
             seen = {str(word).strip() for word in selected_keywords if str(word).strip()}
@@ -296,15 +299,6 @@ class KeySegmentSelectorEmbeddingEngine:
         while len(self._cache) > 100_000:
             self._cache.popitem(last=False)
         return embedding.tolist()
-
-    def _question_mask(self, prompt: str, segments: list[str]):
-        matches = list(re.finditer(r"\[当前问题\]\s*[:：]\s*", str(prompt), re.I))
-        question = str(prompt)[matches[-1].end():] if matches else str(prompt)
-        folded = question.casefold()
-        flags = [segment.strip().casefold() in folded for segment in segments]
-        return self._torch.tensor(
-            [flags], dtype=self._torch.bool, device=self._device
-        )
 
     def _selector_input(self, prompt: str) -> tuple[str, list[str], str]:
         if not self._history_only_with_api_question_keywords:
