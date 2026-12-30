@@ -55,6 +55,7 @@ def main():
     parser.add_argument("--reviewed-pairs", action="store_true")
     parser.add_argument("--check-pairs", action="store_true")
     parser.add_argument("--warm-start", type=Path)
+    parser.add_argument("--anchors-per-batch", type=int, choices=(1, 2, 4), default=4)
     add_semantic_switch(parser)
     args = parser.parse_args()
     if args.check_pairs and not args.reviewed_pairs:
@@ -116,8 +117,9 @@ def main():
     @torch.no_grad()
     def validate(epoch):
         summaries = {}
-        for i in range(0, len(prompts), 8):
-            batch = prompts[i:i+8]
+        validation_batch_size = 2 * args.anchors_per_batch
+        for i in range(0, len(prompts), validation_batch_size):
+            batch = prompts[i:i+validation_batch_size]
             summaries.update(zip(batch, policy(batch, sample=False)[0]))
         vec = torch.cat([encoder.encode_flat([summaries[p] for p in prompts[i:i+32]], device)
                          for i in range(0, len(prompts), 32)])
@@ -136,11 +138,14 @@ def main():
         torch.save(state,path)
         path.replace(out / (name+".ckpt"))
 
+    anchors_per_batch = args.anchors_per_batch
+    batches_per_epoch = 1000 // anchors_per_batch
+    accumulation_steps = 16 // anchors_per_batch
     for epoch in range(start,2001):
         nhard = 0
-        for step in range(250):
+        for step in range(batches_per_epoch):
             batch = []
-            for a in rng.choices(anchors,k=4):
+            for a in rng.choices(anchors,k=anchors_per_batch):
                 if args.reviewed_pairs:
                     positive, negative, use_hard = draw_reviewed(a, choices, probability, rng)
                     nhard += use_hard
@@ -155,35 +160,33 @@ def main():
                 while ids[n]==ids[a]:
                     n = rng.choice(keys)
                 batch.extend([texts[a],texts[p],texts[n]])
-            if step%4==0:
+            if step % accumulation_steps == 0:
                 opt.zero_grad(set_to_none=True)
                 cal_opt.zero_grad(set_to_none=True)
             z, logp, kl = policy.rollout(batch,sample=True,reference=ref)
-            v = encoder.encode_flat(z,device).reshape(4,3,-1)
+            v = encoder.encode_flat(z,device).reshape(anchors_per_batch,3,-1)
             logits = cal((v[:,:1]*v[:,1:]).sum(-1))
-            bce = F.binary_cross_entropy_with_logits(logits, logits.new_tensor([[1.,0.]]*4), reduction="none")
-            rep = logits.new_tensor([repeat(t) for t in z]).reshape(4,3)
+            bce = F.binary_cross_entropy_with_logits(logits, logits.new_tensor([[1.,0.]]*anchors_per_batch), reduction="none")
+            rep = logits.new_tensor([repeat(t) for t in z]).reshape(anchors_per_batch,3)
             rewards = -bce.detach() - .1*(rep[:,:1]+rep[:,1:])/2
             if args.semantic_reward:
                 # Each anchor contributes to both the positive and negative pair.
                 similarity = semantic_similarity(encoder, batch[::3], z[::3], device)
                 rewards = rewards - semantic_penalty(similarity[:, None])
-            ll = logp.reshape(4,3)
+            ll = logp.reshape(anchors_per_batch,3)
             advantage = rewards - (baseline if baseline is not None else 0.)
             loss = -(advantage*(ll[:,:1]+ll[:,1:])).mean()+.02*kl+bce.mean()
-            (loss/4).backward()
+            group_start = step - step % accumulation_steps
+            group_size = min(accumulation_steps, batches_per_epoch - group_start)
+            (loss/group_size).backward()
             current = rewards.mean().item()
             baseline = current if baseline is None else .95*baseline+.05*current
-            if step%4==3 or step==249:
-                if step==249:
-                    for param in list(policy.parameters())+list(cal.parameters()):
-                        if param.grad is not None:
-                            param.grad.mul_(2)
+            if step - group_start + 1 == group_size:
                 torch.nn.utils.clip_grad_norm_(policy.parameters(),1.,error_if_nonfinite=True)
                 opt.step()
                 cal_opt.step()
-                if step==3 or step%20==19 or step==249:
-                    print(f"epoch={epoch} batch={step+1}/250 hard={nhard} bce={bce.mean().item():.5f} kl={kl.item():.5f} sample={z[0]!r}")
+                if step == accumulation_steps - 1 or (step+1) % (5*accumulation_steps) == 0 or step == batches_per_epoch - 1:
+                    print(f"epoch={epoch} batch={step+1}/{batches_per_epoch} hard={nhard} bce={bce.mean().item():.5f} kl={kl.item():.5f} sample={z[0]!r}")
         reward, accuracy, unique = validate(epoch)
         metrics = dict(epoch=epoch,validation_reward=reward,accuracy=accuracy,unique=unique,hard=nhard)
         print(metrics)

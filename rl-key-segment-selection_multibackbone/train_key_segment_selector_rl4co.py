@@ -242,6 +242,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--accumulate-grad-batches", type=int, choices=range(1, 129), default=1)
     parser.add_argument(
         "--max-segments-per-prompt",
         type=int,
@@ -813,6 +814,7 @@ def main() -> None:
         )
     trainer = RL4COTrainer(
         max_epochs=args.epochs,
+        accumulate_grad_batches=args.accumulate_grad_batches,
         accelerator="gpu" if device.type == "cuda" else "cpu",
         devices=1,
         logger=logger,

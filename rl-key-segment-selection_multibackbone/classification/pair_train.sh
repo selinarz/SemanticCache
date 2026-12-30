@@ -82,8 +82,9 @@ PYTHONPATH="$code:$PYTHONPATH" "$py" "$kit/pair_run.py" selector \
 ;;
 joint)
 joint_extra=()
+joint_output="${PAIR_JOINT_OUTPUT_DIR:-$run/joint}"
 if [[ ${#token_flags[@]} -gt 0 ]]; then
- joint_extra=(--no-save-every-epoch-checkpoint --train-error-audit-log "$run/joint/train_error_audit.jsonl.gz")
+ joint_extra=(--no-save-every-epoch-checkpoint --train-error-audit-log "$joint_output/train_error_audit.jsonl.gz")
 fi
 "$py" "$kit/pair_run.py" joint "${token_flags[@]}" "${question_flags[@]}" "${joint_extra[@]}" \
   --selector-init-checkpoint "$run/sft/best_validation_reward.ckpt" \
@@ -96,7 +97,7 @@ fi
   --summary-kl-weight 0.02 \
   --summary-repeat-weight 0.1 \
   --no-validation-comparisons \
-  --output-dir "$run/joint" \
+  --output-dir "$joint_output" \
   --device "${PAIR_DEVICE:-cuda}" \
   --precision bf16-mixed \
   --selector-mode keywords \
