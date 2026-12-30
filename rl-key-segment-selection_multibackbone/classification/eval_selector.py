@@ -10,32 +10,36 @@ import tempfile
 
 import time
 TASK = "tm3"  # "tm3" 或 "classification"（带 ID_Set）
-MODEL = "selector"  # "selector" 或 "generator"（纯 DistilBART）
-# /root/autodl-tmp/tm3_online_BnwOWK/selector_kl.ckpt"
-# /root/autodl-tmp/tm3-question/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt"
-CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.01_balanced_bce/token_pipeline/rl/best.ckpt"
-)
-GENERATOR_CHECKPOINT = Path("/root/Multi-Turn-Semantic-Caching/tm3_all_2844_398_1960/pairwise/runs/pure_generator/best.ckpt")
-BART = Path("/root/autodl-tmp/models/distilbart-cnn-12-6")
-MAX_NEW_TOKENS = 32  # Generator 生成长度，MIN_K、MAX_K 和 REQUIRE_QUESTION 只用于 Selector
-BGE = Path("/root/autodl-tmp/models/bge-base-en-v1.5")
-# TM3 的同目录需有同名的 *_pairs.jsonl，例如 test_pairs.jsonl。
-DATASET = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/abcd/input/test.parquet")
-# Classification 示例：同时修改 TASK、CHECKPOINT 和 DATASET
-# DATASET = Path("/root/autodl-tmp/SemBenchmarkClassification/3k600/split_train3000_val600_seed42/test_idset_only.parquet")
-OUTPUT = Path("/root/autodl-tmp/abcd_token_eval_1229/ab_0p01")
+# Local pairwise runs. ABCD has only a Joint checkpoint on this server.
+DATA_NAME = os.getenv("PAIR_DATASET", "abcd")
+MODEL = os.getenv("PAIR_MODEL", "joint")  # base / selector / joint / generator
+if DATA_NAME not in {"abcd", "wildchat", "multidoc2dial"}:
+    raise ValueError("PAIR_DATASET must be abcd, wildchat or multidoc2dial")
+ROOT = Path("/data1/zhengzishan")
+DATASET = ROOT / DATA_NAME / "input/test.parquet"
+RUNS = ROOT / DATA_NAME / "question_rl/data/pairwise/runs"
+PIPELINE = RUNS / "concatenated_cosine_eta0.003_balanced_bce/token_pipeline"
+CHECKPOINT = PIPELINE / "rl/best.ckpt"
+GENERATOR_CHECKPOINT = RUNS / "pure_generator_semantic/best.ckpt"
+JOINT_CHECKPOINT = PIPELINE / "joint_semantic/best.ckpt"
+if DATA_NAME == "abcd":
+    JOINT_CHECKPOINT = ROOT / "abcd_joint_rl/abcd_joint_rl/runs/abcd_joint_w4B8AB/best.ckpt"
+BART = ROOT / "models/distilbart-cnn-12-6"
+MAX_NEW_TOKENS = 32
+BGE = Path("/data2/zhengzishan/models/bge-base-en-v1.5")
+OUTPUT = ROOT / DATA_NAME / "token_eval" / MODEL
 
-OBSERVATIONS = [7]  # 例如 [4, 6]
-DELTAS = [0.01,0.03,0.008]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
+OBSERVATIONS = [6]  # 例如 [4, 6]
+DELTAS = [0.08]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
 
 PAIRS = []          # 只跑指定组合时填写 [(4, 0.08), (6, 0.05)]，优先于两个列表
 MIN_K, MAX_K = 2,4
 TOP_K = 30
-# TM3 Selector：True 逐 Token，False 旧关键词组，None 按 token_pipeline 路径判断。
+# TM3 Selector / Joint：True 逐 Token，False 旧关键词组，None 按 token_pipeline 路径判断。
 # 批量脚本的 PAIR_TOKEN_REPLAY=1/0 优先于此开关。
 TOKEN_REPLAY = True
 REQUIRE_QUESTION = True  # Selector 测试强制至少一个当前问题关键词
-GPU = 0
+GPU = int(os.getenv("PAIR_GPU", "0"))
 MAX_SAMPLES = None  # None 跑全部，填 100 可先试跑
 JUDGE = "missing"   # TM3：missing 缺标时调用付费 Judge，off 只查本地标签
 
@@ -45,7 +49,8 @@ RETRY_DELAY_SECONDS = 10
 
 JUDGE_RETRIES = 5  # 同一请求失败后最多再试几次，0 关闭重试
 
-JUDGE_CONFIG = Path("/root/config.json")  # 文件内含 API_KEY，也可设置 GR_API_KEY
+JUDGE_CONFIG = ROOT / "config.json"
+
 # ABCD 强制问题关键词 KL 评测：ABCD_KL_EVAL=1 python eval_selector.py
 if os.environ.get("ABCD_KL_EVAL") == "1":
     MODEL = "selector"
@@ -63,56 +68,22 @@ HERE = Path(__file__).resolve().parent
 VCACHE = HERE.parents[1] / "vcahce"
 PYTHON = VCACHE / ".venv/bin/python"
 
-# # ---------- 配置区 ----------
-# TASK = "tm3"  # "tm3" 或 "classification"（带 ID_Set）
-# MODEL = "base"  # "base"、"selector"、"generator" 或 "joint"
-# CHECKPOINT = None  # MODEL="selector" 时填写纯 Selector 权重路径
-# TM3_ROOT = Path("/data1/zhengzishan/taskmaster3")
-# GENERATOR_CHECKPOINT = TM3_ROOT / "tm3_online_best_ZW3ffe/generator.ckpt"  # Epoch 198，已完成的 TM3 测试使用的快照
-# JOINT_CHECKPOINT = TM3_ROOT / "tm3_online_best_ZW3ffe/joint.ckpt"  # Epoch 106
-# BART = Path("/data1/zhengzishan/models/distilbart-cnn-12-6")
-# MAX_NEW_TOKENS = 32  # 纯 Generator 的生成上限。Joint 从 checkpoint 读取
-# BGE = Path("/data2/zhengzishan/models/bge-base-en-v1.5")
-
-# # TM3 使用同目录的 *_pairs.jsonl（如有）；JUDGE="missing" 时由在线 Judge 补标。
-
-# DATASET = TM3_ROOT / "pairwise/input/test.parquet"
-# # Classification 示例：同时修改 TASK、CHECKPOINT 和 DATASET
-# # DATASET = Path("/root/autodl-tmp/SemBenchmarkClassification/3k600/split_train3000_val600_seed42/test_idset_only.parquet")
-# OUTPUT = TM3_ROOT / "selector_eval/base"
-
-# OBSERVATIONS = [4,6]  # 例如 [4, 6]
-# DELTAS = [0.08,0.1]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
-# PAIRS = []          # 只跑指定组合时填写 [(4, 0.08), (6, 0.05)]，优先于两个列表
-# MIN_K, MAX_K = 2, 4
-# TOP_K = 30
-# REQUIRE_QUESTION = False
-# GPU = 0
-# MAX_SAMPLES = None  # None 跑全部，填 100 可先试跑
-# JUDGE = "missing"   # TM3：missing 缺标时调用付费 Judge，off 只查本地标签
-# JUDGE_CONFIG = Path("/data1/zhengzishan/config.json")  # 文件内含 API_KEY，也可设置 GR_API_KEY
-# # ---------- 配置结束 ----------
-
-# HERE = Path(__file__).resolve().parent
-# VCACHE = HERE.parents[1] / "vcahce"
-# PYTHON = VCACHE / ".venv/bin/python"
-
-
 def main():
     if TASK not in ("tm3", "classification"):
         raise ValueError("TASK 应为 tm3 或 classification")
     token_replay = False
-    if TASK == "tm3" and MODEL == "selector":
+    if TASK == "tm3" and MODEL in ("selector", "joint"):
         override = os.getenv("PAIR_TOKEN_REPLAY")
         if override is not None:
             if override not in ("0", "1"):
                 raise ValueError("PAIR_TOKEN_REPLAY 应为 0 或 1")
             token_replay = override == "1"
         elif TOKEN_REPLAY is None:
-            token_replay = CHECKPOINT is not None and "token_pipeline" in Path(CHECKPOINT).parts
+            path = JOINT_CHECKPOINT if MODEL == "joint" else CHECKPOINT
+            token_replay = path is not None and "token_pipeline" in Path(path).parts
         else:
             token_replay = TOKEN_REPLAY
-        print(f"TM3 Selector: TOKEN_REPLAY={token_replay}, REQUIRE_QUESTION={REQUIRE_QUESTION}", flush=True)
+        print(f"TM3 {MODEL}: TOKEN_REPLAY={token_replay}, REQUIRE_QUESTION={REQUIRE_QUESTION}", flush=True)
     grid = list(dict.fromkeys(PAIRS or itertools.product(OBSERVATIONS, DELTAS)))
     if not grid or any(not isinstance(ob, int) or ob < 1 or not 0 < delta < 1 for ob, delta in grid):
         raise ValueError("请提供正整数 OB 和 0 到 1 之间的 delta")
@@ -178,8 +149,10 @@ def main():
     else:
         entry = ["-m", "benchmarks.benchmark_ucloud", "--shuffle"]
 
-    snapshot = tempfile.TemporaryDirectory(prefix="selector_checkpoint_") if checkpoint is not None else nullcontext()
+    snapshot = tempfile.TemporaryDirectory(prefix="selector_checkpoint_", dir=output) if checkpoint is not None else nullcontext()
     with snapshot as snapshot_dir:
+        if snapshot_dir:
+            env.update(TMPDIR=snapshot_dir, TEMP=snapshot_dir, TMP=snapshot_dir)
         if checkpoint is not None:
             model = Path(snapshot_dir) / f"{MODEL}.ckpt"
             shutil.copyfile(checkpoint, model)

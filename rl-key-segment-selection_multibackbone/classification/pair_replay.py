@@ -168,8 +168,9 @@ def main():
         with patch.object(keyword_generator_loader, "load_keyword_generator", Generator):
             engine = ucloud.KeywordGeneratorEmbeddingEngine(inner, args)
     else:
+        token_replay = stage in ("selector", "joint") and os.getenv("PAIR_TOKEN_REPLAY") == "1"
         engine_class = ucloud.KeySegmentSelectorEmbeddingEngine
-        if stage == "selector" and os.getenv("PAIR_TOKEN_REPLAY") == "1":
+        if token_replay:
             from prompt_tokens import PromptTokenEncoder
             class TokenReplay(engine_class):
                 @bench.torch.no_grad()
@@ -190,7 +191,13 @@ def main():
             engine_class = TokenReplay
         if stage == "joint":
             from benchmarks.benchmark_generation_augmented_selector import GenerationAugmentedEmbeddingEngine
-            engine_class = GenerationAugmentedEmbeddingEngine
+            if token_replay:
+                # Joint calls super()._select_keywords before appending the summary.
+                class JointTokenReplay(GenerationAugmentedEmbeddingEngine, TokenReplay):
+                    pass
+                engine_class = JointTokenReplay
+            else:
+                engine_class = GenerationAugmentedEmbeddingEngine
         ucloud.configure_selector_filter(args, args.dataset, args.key_selector_checkpoint)
         engine = engine_class(inner, args.key_selector_checkpoint, max_k=args.key_selector_max_k,
                               min_k=args.key_selector_min_k, remove_stopwords=args.selector_remove_stopwords,
@@ -198,7 +205,7 @@ def main():
                               similarity_mode=args.selector_similarity_mode, space_concat_selected_keywords=True,
                               selector_mode=args.key_selector_mode, word_tokenizer=args.selector_word_tokenizer,
                               filter_profile=args.selector_filter_profile, distinct_words=args.selector_distinct_words)
-        if stage == "selector" and os.getenv("PAIR_TOKEN_REPLAY") == "1":
+        if token_replay:
             engine.token_encoder = PromptTokenEncoder(str(args.embedding_model_path)).to(engine._device)
             print("Token replay", engine._device, "require_question", engine._require_question_keyword, flush=True)
     config = bench.VCacheConfig(
