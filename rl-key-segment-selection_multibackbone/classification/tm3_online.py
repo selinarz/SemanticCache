@@ -19,6 +19,7 @@ class InvalidReply(ValueError):
 
 class OnlineJudge:
     def __init__(self, states, dataset, mode):
+        import httpx
         from openai import OpenAI
         if mode not in ("missing", "compare", "generate"):
             raise ValueError("TM3_ONLINE must be off, missing, compare or generate")
@@ -33,12 +34,13 @@ class OnlineJudge:
         if not isinstance(key, str) or not key.strip():
             raise ValueError("Missing GreatRouter API_KEY")
         self.client = OpenAI(api_key=key.strip(),
-                             base_url=os.getenv("TM3_BASE_URL", "https://endpoint.wendalog.com"),
+                             base_url="https://endpoint.wendalog.com",
+                             http_client=httpx.Client(trust_env=False, timeout=100),
                              timeout=100, max_retries=2)
         path = dataset.parent.parent / "tm3_online.sqlite"
         self.db = sqlite3.connect(path, timeout=60)
         self.db.execute("CREATE TABLE IF NOT EXISTS results(k TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        print("TM3 online", mode, self.model, "per replay API limit", self.limit, "cache", path)
+        print("TM3 online", "direct", self.client.base_url, mode, self.model, "per replay API limit", self.limit, "cache", path)
 
     def request(self, kind, rule, data):
         payload = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, sort_keys=True)

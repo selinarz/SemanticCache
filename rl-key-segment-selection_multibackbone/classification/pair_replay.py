@@ -55,6 +55,7 @@ def replay(cache, engine, states, feedback, args):
     hits = correct_hits = comparisons = 0
     with (args.output_dir / "decisions.jsonl").open("w") as log:
         for index, (target, row) in enumerate(states.items()):
+            started = perf_counter()
             prompt = row["prompt"]
             if feedback.online and feedback.online.mode == "generate":
                 row["response"] = feedback.online.side(target)["answer"]
@@ -86,6 +87,7 @@ def replay(cache, engine, states, feedback, args):
             hits += int(hit)
             correct_hits += int(hit and acceptable is True)
             print(json.dumps(dict(target_state_id=target, candidate_state_id=candidate, hit=bool(hit),
+                                  replay_seconds=perf_counter() - started,
                                   acceptable=acceptable)), file=log, flush=True)
     total = len(states)
     metrics = dict(queries=total, comparisons=comparisons, hits=hits, correct_hits=correct_hits,
@@ -98,6 +100,12 @@ def replay(cache, engine, states, feedback, args):
     metrics["require_question_keyword"] = getattr(args, "selector_require_question_keyword", False)
     print(metrics)
     (args.output_dir / "pair_metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+
+    from pair_plots import plot_runs
+    label = "Selector" if args.key_selector_checkpoint else "Base"
+    if getattr(args, "key_generator_checkpoint", None):
+        label = "Generator"
+    plot_runs({label: args.output_dir}, args.output_dir)
 
     if plot:
         from pair_plots import draw

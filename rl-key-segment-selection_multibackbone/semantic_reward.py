@@ -14,7 +14,7 @@ def add_semantic_switch(parser):
     import os
     parser.add_argument(
         "--semantic-reward", action="store_true",
-        default=os.environ.get("SEMANTIC_REWARD") == "1",
+        default=os.environ.get("SEMANTIC_REWARD", "1") == "1",
         help="Penalize summary similarity below 0.6 to the current question (weight 0.5).",
     )
 

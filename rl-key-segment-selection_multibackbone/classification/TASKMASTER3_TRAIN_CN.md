@@ -176,7 +176,7 @@ Joint 取验证 reward 最高的 SFT checkpoint。原机该文件的 SHA-256 为
 
 ### 可选的生成内容语义约束
 
-默认关闭。沿用上文的环境和数据配置，按需为单次训练开启。开关不会改变输出目录，做对照实验时请使用独立的 DATA_ROOT，避免复用之前的完成标记或覆盖检查点。
+本地默认开启。设置 SEMANTIC_REWARD=0 可为对照实验关闭。开关不会改变输出目录，做对照实验时请使用独立的 DATA_ROOT，避免复用之前的完成标记或覆盖检查点。
 
 ```bash
 SEMANTIC_REWARD=1 bash train_tm3.sh generator
