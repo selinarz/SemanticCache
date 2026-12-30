@@ -10,28 +10,31 @@ import tempfile
 
 import time
 TASK = "tm3"  # "tm3" 或 "classification"（带 ID_Set）
-MODEL = "base"  # "selector" 或 "generator"（纯 DistilBART）
+MODEL = "selector"  # "selector" 或 "generator"（纯 DistilBART）
 # /root/autodl-tmp/tm3_online_BnwOWK/selector_kl.ckpt"
 # /root/autodl-tmp/tm3-question/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt"
-CHECKPOINT = Path("/root/autodl-tmp/tm3-question/data/pairwise/runs/concatenated_cosine_eta0.003_balanced_bce/rl/best.ckpt"
+CHECKPOINT = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/forced/data/pairwise/runs/concatenated_cosine_eta0.01_balanced_bce/token_pipeline/rl/best.ckpt"
 )
 GENERATOR_CHECKPOINT = Path("/root/Multi-Turn-Semantic-Caching/tm3_all_2844_398_1960/pairwise/runs/pure_generator/best.ckpt")
 BART = Path("/root/autodl-tmp/models/distilbart-cnn-12-6")
 MAX_NEW_TOKENS = 32  # Generator 生成长度，MIN_K、MAX_K 和 REQUIRE_QUESTION 只用于 Selector
 BGE = Path("/root/autodl-tmp/models/bge-base-en-v1.5")
 # TM3 的同目录需有同名的 *_pairs.jsonl，例如 test_pairs.jsonl。
-DATASET = Path("/root/Multi-Turn-Semantic-Caching/tm3_all_2844_398_1960/pairwise/input/test.parquet")
+DATASET = Path("/root/autodl-tmp/Multi-Turn-Semantic-Caching/data/data/abcd/pairwise/abcd/input/test.parquet")
 # Classification 示例：同时修改 TASK、CHECKPOINT 和 DATASET
 # DATASET = Path("/root/autodl-tmp/SemBenchmarkClassification/3k600/split_train3000_val600_seed42/test_idset_only.parquet")
-OUTPUT = Path("/root/autodl-tmp/selector_eval/base")
+OUTPUT = Path("/root/autodl-tmp/abcd_token_eval_1229/ab_0p01")
 
-OBSERVATIONS = [3]  # 例如 [4, 6]
-DELTAS = [0.15,0.18,0.2]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
+OBSERVATIONS = [7]  # 例如 [4, 6]
+DELTAS = [0.01,0.03,0.008]     # 例如 [0.03, 0.05, 0.08]，与上面列表全组合
 
 PAIRS = []          # 只跑指定组合时填写 [(4, 0.08), (6, 0.05)]，优先于两个列表
 MIN_K, MAX_K = 2,4
 TOP_K = 30
-REQUIRE_QUESTION = False  # Selector 测试强制至少一个当前问题关键词
+# TM3 Selector：True 逐 Token，False 旧关键词组，None 按 token_pipeline 路径判断。
+# 批量脚本的 PAIR_TOKEN_REPLAY=1/0 优先于此开关。
+TOKEN_REPLAY = True
+REQUIRE_QUESTION = True  # Selector 测试强制至少一个当前问题关键词
 GPU = 0
 MAX_SAMPLES = None  # None 跑全部，填 100 可先试跑
 JUDGE = "missing"   # TM3：missing 缺标时调用付费 Judge，off 只查本地标签
@@ -53,6 +56,7 @@ if os.environ.get("ABCD_KL_EVAL") == "1":
     OBSERVATIONS = [7]
     DELTAS = [0.07,0.75,0.065]
     REQUIRE_QUESTION = True
+    TOKEN_REPLAY = False  # 此预设使用旧版权重
 # ---------- 配置结束 ----------
 
 HERE = Path(__file__).resolve().parent
@@ -97,6 +101,18 @@ PYTHON = VCACHE / ".venv/bin/python"
 def main():
     if TASK not in ("tm3", "classification"):
         raise ValueError("TASK 应为 tm3 或 classification")
+    token_replay = False
+    if TASK == "tm3" and MODEL == "selector":
+        override = os.getenv("PAIR_TOKEN_REPLAY")
+        if override is not None:
+            if override not in ("0", "1"):
+                raise ValueError("PAIR_TOKEN_REPLAY 应为 0 或 1")
+            token_replay = override == "1"
+        elif TOKEN_REPLAY is None:
+            token_replay = CHECKPOINT is not None and "token_pipeline" in Path(CHECKPOINT).parts
+        else:
+            token_replay = TOKEN_REPLAY
+        print(f"TM3 Selector: TOKEN_REPLAY={token_replay}, REQUIRE_QUESTION={REQUIRE_QUESTION}", flush=True)
     grid = list(dict.fromkeys(PAIRS or itertools.product(OBSERVATIONS, DELTAS)))
     if not grid or any(not isinstance(ob, int) or ob < 1 or not 0 < delta < 1 for ob, delta in grid):
         raise ValueError("请提供正整数 OB 和 0 到 1 之间的 delta")
@@ -137,7 +153,8 @@ def main():
 
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(GPU), MPLBACKEND="Agg",
                KEY_SELECTOR_SOURCE_DIR=str(HERE.parent), KEY_SELECTOR_LONG_CANDIDATES="1",
-               KEY_SELECTOR_STRICT_QUESTION_BUDGET="1" if REQUIRE_QUESTION else "0",
+               PAIR_TOKEN_REPLAY="1" if token_replay else "0",
+               KEY_SELECTOR_STRICT_QUESTION_BUDGET="1" if REQUIRE_QUESTION and not token_replay else "0",
                PYTHONPATH=os.pathsep.join([str(HERE.parent), str(VCACHE), os.getenv("PYTHONPATH", "")]))
     if TASK == "tm3":
         pairs_file = DATASET.with_name(f"{DATASET.stem}_pairs.jsonl")
@@ -166,11 +183,12 @@ def main():
         if checkpoint is not None:
             model = Path(snapshot_dir) / f"{MODEL}.ckpt"
             shutil.copyfile(checkpoint, model)
+            print(f"Checkpoint {checkpoint} -> {model}", flush=True)
         print(f"结果目录 {output}", flush=True)
         python = str(PYTHON) if PYTHON.exists() else sys.executable
         command = [python, *entry,
                    "--dataset", str(DATASET.resolve()), "--embedding-model-path", str(BGE.resolve()),
-                   "--device", "cuda", "--seed", "42",
+                   "--device", os.getenv("PAIR_EVAL_DEVICE", "cuda"), "--seed", "42",
                    "--selector-space-concat-keywords", "--selector-similarity-mode", "concatenated_cosine",
                    "--selector-rerank-top-k", str(TOP_K), "--question-weight", "0.7", "--cache-size", "100000"]
         if MODEL == "generator":

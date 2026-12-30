@@ -155,6 +155,8 @@ def main():
     np.random.seed(args.seed)
     bench.torch.manual_seed(args.seed)
     inner = bench.BGEEmbeddingEngine(embedding_model=bench.BGEEmbeddingModel(device=args.device))
+    if os.getenv("PAIR_EVAL_DEVICE") == "cpu":
+        bench.torch.set_num_threads(2)
     if stage == "base_full_prompt":
         engine = inner
     elif stage == "base":
@@ -167,6 +169,25 @@ def main():
             engine = ucloud.KeywordGeneratorEmbeddingEngine(inner, args)
     else:
         engine_class = ucloud.KeySegmentSelectorEmbeddingEngine
+        if stage == "selector" and os.getenv("PAIR_TOKEN_REPLAY") == "1":
+            from prompt_tokens import PromptTokenEncoder
+            class TokenReplay(engine_class):
+                @bench.torch.no_grad()
+                def _select_keywords(self, key):
+                    enc = self.token_encoder
+                    candidates = enc.candidates(key)
+                    vectors, mask, required = enc.encode_prompts([key])
+                    result = self._policy.select(vectors, mask, self._max_k, greedy=True,
+                        min_k=self._min_k, required_mask=required,
+                        require_one_from_mask=self._require_question_keyword)
+                    indices = sorted(result.indices[0][result.selected_mask[0]].tolist())
+                    if self._require_question_keyword and required.any() and not required[0, indices].any():
+                        raise RuntimeError("Missing current question token")
+                    self._selected_keywords[key] = dict(all_segments=candidates.texts,
+                        selected_indices=indices, selected_keywords=[candidates.texts[i] for i in indices],
+                        selected_text=enc.render(key, indices, " "), selected_spans=[],
+                        selector_mode="prompt_tokens", selection_scope="full_prompt")
+            engine_class = TokenReplay
         if stage == "joint":
             from benchmarks.benchmark_generation_augmented_selector import GenerationAugmentedEmbeddingEngine
             engine_class = GenerationAugmentedEmbeddingEngine
@@ -177,6 +198,9 @@ def main():
                               similarity_mode=args.selector_similarity_mode, space_concat_selected_keywords=True,
                               selector_mode=args.key_selector_mode, word_tokenizer=args.selector_word_tokenizer,
                               filter_profile=args.selector_filter_profile, distinct_words=args.selector_distinct_words)
+        if stage == "selector" and os.getenv("PAIR_TOKEN_REPLAY") == "1":
+            engine.token_encoder = PromptTokenEncoder(str(args.embedding_model_path)).to(engine._device)
+            print("Token replay", engine._device, "require_question", engine._require_question_keyword, flush=True)
     config = bench.VCacheConfig(
         inference_engine=bench.BenchmarkInferenceEngine(), embedding_engine=engine,
         vector_db=bench.HNSWLibVectorDB(similarity_metric_type=bench.SimilarityMetricType.COSINE,
