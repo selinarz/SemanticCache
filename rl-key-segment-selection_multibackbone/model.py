@@ -209,8 +209,28 @@ class SegmentPointerPolicy(nn.Module):
         self.start = nn.Parameter(torch.zeros(1, embedding_dim))
         self.key = nn.Linear(hidden_dim, hidden_dim, bias=False)
         self.pointer_query = nn.Linear(hidden_dim, hidden_dim, bias=False)
-        self.stop = nn.Linear(hidden_dim, 1)
+        if os.getenv("KEY_SELECTOR_POINTER_STOP") == "1":
+            self.stop_token = nn.Parameter(torch.randn(1, hidden_dim))
+        else:
+            self.stop = nn.Linear(hidden_dim, 1)
         self.scale = hidden_dim ** -0.5
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        # Recognize pointer checkpoints even when the evaluation process uses defaults.
+        if prefix + "stop_token" in state_dict and not hasattr(self, "stop_token"):
+            del self.stop
+            self.stop_token = nn.Parameter(self.key.weight.new_empty(1, self.key.in_features))
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
+    def pointer_logits(self, keys, state):
+        """STOP is the last candidate, outside the text encoder and initial state pool."""
+        query = self.pointer_query(state).unsqueeze(1)
+        if hasattr(self, "stop_token"):
+            stop_key = self.key(self.stop_token).expand(keys.size(0), 1, -1)
+            keys = torch.cat((keys, stop_key), dim=1)
+            return (keys * query).sum(-1) * self.scale
+        scores = (keys * query).sum(-1) * self.scale
+        return torch.cat((scores, self.stop(state)), dim=1)
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -322,10 +342,7 @@ class SegmentPointerPolicy(nn.Module):
         selected_valid = torch.zeros(batch, max_steps, dtype=torch.bool, device=embeddings.device)#[batch, max_steps]
         for step in range(max_steps):
             state = self.query(decoder_input, state)#decoder input为上轮选中 segment 的 embedding。  state为当前解码器状态
-            segment_logits = (self.key(encoded) * self.pointer_query(state).unsqueeze(1)).sum(-1) * self.scale
-            stop_logit = self.stop(state).squeeze(-1)#判断当前是否应该停止选择
-            # Append STOP as the final categorical action.
-            logits = torch.cat([segment_logits, stop_logit[:, None]], dim=1)#
+            logits = self.pointer_logits(self.key(encoded), state)
             logits[:, :count] = logits[:, :count].masked_fill(~available, torch.finfo(logits.dtype).min)#mask已经选过的
             # Before decoding step ``step``, exactly ``step`` segments have
             # already been selected. STOP is unavailable until min_k choices.
@@ -374,8 +391,7 @@ class SegmentPointerPolicy(nn.Module):
                 with torch.no_grad():
                     ref_input = reference.start.expand(batch, -1) if step == 0 else decoder_input
                     ref_state = reference.query(ref_input, ref_state)
-                    ref_scores = (ref_keys * reference.pointer_query(ref_state).unsqueeze(1)).sum(-1)
-                    ref_logits = torch.cat([ref_scores * reference.scale, reference.stop(ref_state)], dim=1)
+                    ref_logits = reference.pointer_logits(ref_keys, ref_state)
                     masked = logits == torch.finfo(logits.dtype).min
                     ref_logits = ref_logits.masked_fill(masked, torch.finfo(ref_logits.dtype).min)
                     ref_dist = Categorical(logits=ref_logits)
@@ -508,14 +524,9 @@ class StartEndSegmentPointerPolicy(SegmentPointerPolicy):
             if step >= max_spans:
                 start_mask.zero_()
             can_stop = (step >= min_spans) | ~start_mask.any(dim=1)
-            start_logits = (
-                self.key(encoded) * self.pointer_query(state).unsqueeze(1)
-            ).sum(-1) * self.scale
-            start_logits = start_logits.masked_fill(~start_mask, mask_value)
-            stop_logits = self.stop(state).squeeze(-1)
-            stop_logits = stop_logits.masked_fill(~can_stop, mask_value)
-            start_with_stop = torch.cat(
-                [start_logits, stop_logits.unsqueeze(1)], dim=1
+            start_with_stop = self.pointer_logits(self.key(encoded), state)
+            start_with_stop = start_with_stop.masked_fill(
+                ~torch.cat((start_mask, can_stop[:, None]), dim=1), mask_value
             )
             start, start_logp, start_entropy = self._categorical_choice(
                 start_with_stop, greedy

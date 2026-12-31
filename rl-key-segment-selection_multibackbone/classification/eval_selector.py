@@ -1,5 +1,5 @@
 """修改下方配置后运行 python eval_selector.py。每组参数独立启动，使用同一份权重。"""
-from contextlib import nullcontext
+import json
 import itertools
 import os
 from pathlib import Path
@@ -69,6 +69,10 @@ VCACHE = HERE.parents[1] / "vcahce"
 PYTHON = VCACHE / ".venv/bin/python"
 
 def main():
+    # All-model frozen-cache evaluation has a separate dataset and snapshot manifest.
+    if sys.argv[1:] == ["--paper-offline"]:
+        subprocess.run(["bash", str(HERE / "offline_vcache_start.sh")], check=True)
+        return
     if TASK not in ("tm3", "classification"):
         raise ValueError("TASK 应为 tm3 或 classification")
     token_replay = False
@@ -91,15 +95,7 @@ def main():
         raise ValueError("检查 TOP_K 和 MAX_SAMPLES")
     output = OUTPUT.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    pending = []
-    for ob, delta in grid:
-        folder = output / f"ob{ob}_delta{delta}"
-        if folder.exists():
-            print(f"跳过已有目录 {folder}", flush=True)
-        else:
-            pending.append((ob, delta, folder))
-    if not pending:
-        return
+
 
     if MODEL == "generator":
         checkpoint = GENERATOR_CHECKPOINT
@@ -149,14 +145,28 @@ def main():
     else:
         entry = ["-m", "benchmarks.benchmark_ucloud", "--shuffle"]
 
-    snapshot = tempfile.TemporaryDirectory(prefix="selector_checkpoint_", dir=output) if checkpoint is not None else nullcontext()
-    with snapshot as snapshot_dir:
-        if snapshot_dir:
-            env.update(TMPDIR=snapshot_dir, TEMP=snapshot_dir, TMP=snapshot_dir)
-        if checkpoint is not None:
-            model = Path(snapshot_dir) / f"{MODEL}.ckpt"
-            shutil.copyfile(checkpoint, model)
-            print(f"Checkpoint {checkpoint} -> {model}", flush=True)
+    # Persist one immutable checkpoint per run. Only scratch files are temporary.
+    output = Path(tempfile.mkdtemp(prefix=time.strftime("eval_%Y%m%d_%H%M%S_"), dir=output))
+    pending = [(ob, delta, output / f"ob{ob}_delta{delta}") for ob, delta in grid]
+    model = None
+    if checkpoint is not None:
+        model = output / f"{MODEL}.ckpt"
+        partial = model.with_suffix(".partial")
+        with checkpoint.open("rb") as src, partial.open("xb") as dst:
+            before = os.fstat(src.fileno())
+            shutil.copyfileobj(src, dst, length=8 << 20)
+            if dst.tell() != before.st_size or os.fstat(src.fileno()).st_mtime_ns != before.st_mtime_ns:
+                raise RuntimeError(f"复制过程中权重发生变化，请重试 {checkpoint}")
+        partial.chmod(0o444)
+        partial.replace(model)
+        print(f"Checkpoint {checkpoint} -> {model}", flush=True)
+    config = dict(model=MODEL, source=checkpoint, snapshot=model, dataset=DATASET, bge=BGE,
+                  bart=BART, max_new_tokens=MAX_NEW_TOKENS, grid=grid, min_k=MIN_K, max_k=MAX_K,
+                  top_k=TOP_K, token_replay=token_replay, require_question=REQUIRE_QUESTION,
+                  judge=JUDGE, max_samples=MAX_SAMPLES, seed=42)
+    (output / "config.json").write_text(json.dumps(config, default=str, indent=2), encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="scratch_", dir=output) as scratch:
+        env.update(TMPDIR=scratch, TEMP=scratch, TMP=scratch)
         print(f"结果目录 {output}", flush=True)
         python = str(PYTHON) if PYTHON.exists() else sys.executable
         command = [python, *entry,

@@ -291,14 +291,9 @@ def teacher_forcing_loss(
 
     for step in range(max_steps):
         state = policy.query(decoder_input, state)
-        segment_logits = (
-            policy.key(encoded) * policy.pointer_query(state).unsqueeze(1)
-        ).sum(-1) * policy.scale
-        segment_logits = segment_logits.masked_fill(
-            ~available, torch.finfo(segment_logits.dtype).min
-        )
-        stop_logit = policy.stop(state).squeeze(-1)
-        logits = torch.cat([segment_logits, stop_logit[:, None]], dim=1)
+        logits = policy.pointer_logits(policy.key(encoded), state)
+        blocked = F.pad(~available, (0, 1), value=False)
+        logits = logits.masked_fill(blocked, torch.finfo(logits.dtype).min)
 
         active = torch.tensor(
             [step <= len(example.gold_indices) for example in examples],

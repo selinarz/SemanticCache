@@ -112,47 +112,9 @@ def replay(cache, engine, states, feedback, args):
         draw(args, timings, cache.vcache_config.embedding_metadata_storage)
 
 
-def main():
+def build_engine(stage, args):
+    """Share model loading and keyword selection with offline vCache."""
     from benchmarks import benchmark_ucloud as ucloud
-
-    stage = sys.argv.pop(1)
-    args = ucloud._parse_args()
-    split = args.dataset.stem
-    mode = os.getenv("TM3_ONLINE", "off")
-    states, edges = read_split(args.dataset.parent, split, allow_missing_pairs=mode != "off")
-    pairs_file = args.dataset.with_name(f"{split}_pairs.jsonl")
-    online = None
-    if mode != "off":
-        from tm3_online import OnlineJudge
-        online = OnlineJudge(states, args.dataset, mode)
-        if mode in ("compare", "generate"):
-            edges = {}
-        elif pairs_file.is_file():
-            with pairs_file.open() as source:
-                for line in source:
-                    if not line.strip():
-                        continue
-                    row = json.loads(line)
-                    if row.get("symmetric") is True and row["acceptable"] is not None:
-                        a,b = row["target_state_id"],row["candidate_state_id"]
-                        if edges.setdefault((b,a), edges[a,b]) != edges[a,b]:
-                            raise ValueError("Conflicting symmetric test labels")
-    supplement = os.getenv("TM3_REVIEWED_PAIRS")
-    if mode == "missing" and supplement:
-        with open(supplement) as source, (args.output_dir / "supplemental_pairs.jsonl").open("w") as audit:
-            for line in source:
-                row = json.loads(line)
-                a, b = row["target_state_id"], row["candidate_state_id"]
-                if a not in states or b not in states or a == b or type(row["acceptable"]) is not bool:
-                    raise ValueError("Invalid supplemental TM3 pair")
-                label = int(row["acceptable"])
-                for key in ([(a,b), (b,a)] if row.get("symmetric") is True else [(a,b)]):
-                    if edges.setdefault(key, (label, False))[0] != label:
-                        raise ValueError("Supplement conflicts with existing label")
-                print(json.dumps(row), file=audit)
-    if args.max_samples is not None:
-        states = dict(islice(states.items(), args.max_samples))
-    feedback = Feedback(states, edges, args.output_dir, online)
     os.environ.update(BGE_MODEL_PATH=str(args.embedding_model_path), BGE_DEVICE=args.device,
                       BGE_TRUST_REMOTE_CODE="1", VCACHE_MIN_OBSERVATIONS=str(args.min_observations),
                       VCACHE_OUTPUT_DIR=str(args.output_dir))
@@ -216,6 +178,52 @@ def main():
         if token_replay:
             engine.token_encoder = PromptTokenEncoder(str(args.embedding_model_path)).to(engine._device)
             print("Token replay", engine._device, "require_question", engine._require_question_keyword, flush=True)
+    return engine
+
+
+def main():
+    from benchmarks import benchmark_ucloud as ucloud
+
+    stage = sys.argv.pop(1)
+    args = ucloud._parse_args()
+    split = args.dataset.stem
+    mode = os.getenv("TM3_ONLINE", "off")
+    states, edges = read_split(args.dataset.parent, split, allow_missing_pairs=mode != "off")
+    pairs_file = args.dataset.with_name(f"{split}_pairs.jsonl")
+    online = None
+    if mode != "off":
+        from tm3_online import OnlineJudge
+        online = OnlineJudge(states, args.dataset, mode)
+        if mode in ("compare", "generate"):
+            edges = {}
+        elif pairs_file.is_file():
+            with pairs_file.open() as source:
+                for line in source:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    if row.get("symmetric") is True and row["acceptable"] is not None:
+                        a,b = row["target_state_id"],row["candidate_state_id"]
+                        if edges.setdefault((b,a), edges[a,b]) != edges[a,b]:
+                            raise ValueError("Conflicting symmetric test labels")
+    supplement = os.getenv("TM3_REVIEWED_PAIRS")
+    if mode == "missing" and supplement:
+        with open(supplement) as source, (args.output_dir / "supplemental_pairs.jsonl").open("w") as audit:
+            for line in source:
+                row = json.loads(line)
+                a, b = row["target_state_id"], row["candidate_state_id"]
+                if a not in states or b not in states or a == b or type(row["acceptable"]) is not bool:
+                    raise ValueError("Invalid supplemental TM3 pair")
+                label = int(row["acceptable"])
+                for key in ([(a,b), (b,a)] if row.get("symmetric") is True else [(a,b)]):
+                    if edges.setdefault(key, (label, False))[0] != label:
+                        raise ValueError("Supplement conflicts with existing label")
+                print(json.dumps(row), file=audit)
+    if args.max_samples is not None:
+        states = dict(islice(states.items(), args.max_samples))
+    feedback = Feedback(states, edges, args.output_dir, online)
+    engine = build_engine(stage, args)
+    from benchmarks import benchmark as bench
     config = bench.VCacheConfig(
         inference_engine=bench.BenchmarkInferenceEngine(), embedding_engine=engine,
         vector_db=bench.HNSWLibVectorDB(similarity_metric_type=bench.SimilarityMetricType.COSINE,
