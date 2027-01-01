@@ -3,11 +3,19 @@
 import os, sys, json, shutil, time, subprocess, fcntl
 from pathlib import Path
 
+REPLAY0 = os.getenv("TM3_REPLAY_FLOOR0") == "1"
+REF = Path("/root/tm3_replay")
 HERE = Path(__file__).resolve().parent
 ROOT = Path("/root/autodl-tmp")
 PAPER = Path("/root/Multi-Turn-Semantic-Caching")
 VC = HERE.parents[1] / "vcahce"
-OUT = Path(os.getenv("OFFLINE_VCACHE_OUTPUT", ROOT / "离线vCache_冻结缓存_全模型"))
+FULL_PROMPT = os.getenv("OFFLINE_VCACHE_FULL_PROMPT") == "1"
+DEFAULT_OUT = ROOT / ("离线vCache_完整Prompt_容量all" if FULL_PROMPT else "离线vCache_冻结缓存_全模型")
+OUT = Path(os.getenv("OFFLINE_VCACHE_OUTPUT", DEFAULT_OUT))
+if FULL_PROMPT and OUT.resolve() == (ROOT / "离线vCache_冻结缓存_全模型").resolve():
+    raise ValueError("完整 prompt 需要独立的输出目录")
+if REPLAY0 and (not FULL_PROMPT or "Floor0" not in OUT.name):
+    raise ValueError("Use a separate Floor0 output and full prompts")
 TM = PAPER / "tm3_all_2844_398_1960/pairwise"
 CL = ROOT / "SemBenchmarkClassification/3k600"
 LARGE = ROOT / "tm3_large_balanced"
@@ -36,12 +44,11 @@ def write(p, obj):
 
 def inventory():
     jobs = []
-    for ds in ("TM3/小样本", "TM3/大样本"):
+    for ds in ("TM3/小样本",):
         jobs.append(dict(dataset=ds, name="原版vCache_BGE", kind="base", source=None))
     roots = [
         TM / "runs",
         ROOT / "tm3-question/data/pairwise/runs",
-        LARGE,
         STOP,
     ]
     for root in roots:
@@ -191,14 +198,25 @@ def context(ds):
     path = OUT / ds / "上下文.npy"
     if path.exists():
         return
-    if ds == "TM3/小样本":
+    if REPLAY0:
+        src = REF / "taskmaster3"
+        for split in SPLITS:
+            ref = pd.read_parquet(src / "input" / (split + ".parquet"))
+            local = f[f.part == split]
+            for col in ("state_id", "conversation_id", "turn_idx"):
+                assert np.array_equal(local[col].to_numpy(), ref[col].to_numpy()), col
+        e = np.load(src / "上下文.npy")
+        assert e.shape == (len(f), 768) and np.isfinite(e).all()
+        save_array(path, e)
+        return
+    if ds == "TM3/小样本" and not FULL_PROMPT:
         with np.load(
             ROOT / "tm3_paper_compare_2844/data/taskmaster3/embeddings.npz"
         ) as z:
             assert np.array_equal(z["state_ids"], f.state_id.to_numpy())
             save_array(path, data.l2_normalize(z["context"]))
             return
-    if ds == "Classification":
+    if FULL_PROMPT or ds == "Classification":
         texts = f.prompt.tolist()
     else:
         src = pd.read_parquet(
@@ -435,7 +453,7 @@ def queue(stage, worker, total):
     jobs = [
         j
         for j in jobs
-        if (j["name"].startswith("PointerSTOP") and "_RL" in j["name"]) == extra
+        if REPLAY0 or (j["name"].startswith("PointerSTOP") and "_RL" in j["name"]) == extra
     ]
     jobs = jobs[worker::total]
     failures = []
@@ -492,6 +510,9 @@ def score(j, budget="all"):
     sys.path.insert(0, str(PAPER))
     import data, offline
 
+    if REPLAY0:
+        offline.VC_FLOOR = 0.0
+        print("VC_FLOOR", offline.VC_FLOOR, "full prompt, same conversation allowed")
     assert Path(offline.__file__).resolve() == PAPER / "offline.py"
     ds = j["dataset"]
     out = OUT / ds / j["name"]
@@ -532,6 +553,13 @@ def score(j, budget="all"):
         }
         judge = OnlineJudge(states, TM / "input/test.parquet", "missing")
         known = {}
+        if REPLAY0:
+            costs = np.concatenate([pd.read_parquet(REF / "taskmaster3/input" / (s + ".parquet")).cost.to_numpy() for s in SPLITS])
+            assert np.array_equal(raw, costs)
+            with (REF / "labels.jsonl").open() as stream:
+                for line in stream:
+                    a, b, v = json.loads(line)
+                    known[a,b] = v
         for split in SPLITS[:2]:
             p = path_for(ds, split).with_name(split + "_pairs.jsonl")
             if not p.exists():
@@ -585,7 +613,8 @@ def score(j, budget="all"):
                 return super().nearest(idx)
             # Keep paper conversation exclusion, change only ranking and similarity.
             coarse = E[idx] @ self.emb[: self.n].T
-            coarse[w.conv_code[idx, None] == self.conv[None, : self.n]] = -np.inf
+            if not REPLAY0:
+                coarse[w.conv_code[idx, None] == self.conv[None, : self.n]] = -np.inf
             k = min(30, self.n)
             top = np.argsort(-coarse, axis=1, kind="stable")[:, :k]
             sim = np.empty((len(idx), k), float)
@@ -602,7 +631,14 @@ def score(j, budget="all"):
     if j["source"]:
         ref = np.load(out / "重排向量.npy")
         assert len(ref) == len(f)
-    cls = Rerank if j["source"] else offline.VCache
+    class Base(offline.VCache):
+        def nearest(self, idx):
+            if not self.n:
+                return super().nearest(idx)
+            scores = self.E[idx] @ self.emb[:self.n].T
+            best = scores.argmax(axis=1)
+            return best, np.round(scores[np.arange(len(idx)),best].astype(float),3)
+    cls = Rerank if j["source"] else (Base if REPLAY0 else offline.VCache)
     vc = cls(w, E, budget, len(src))
     u = np.random.default_rng(data.SEED + 51).random(len(f))
 
@@ -731,7 +767,7 @@ def main():
     a = parser.parse_args()
     if a.stage == "prepare":
         inventory()
-        for ds in ("TM3/小样本", "TM3/大样本"):
+        for ds in ("TM3/小样本",):
             if not (OUT / ds / "上下文.npy").exists():
                 subprocess.run(
                     [sys.executable, "-u", __file__, "one", "context", ds], check=True
@@ -741,7 +777,7 @@ def main():
         if mode == "context":
             return context(p)
         j = json.loads(Path(p).read_text())
-        if j["kind"] not in ("base","selector") or not j["dataset"].startswith("TM3/"):
+        if j["kind"] not in ("base","selector") or j["dataset"] != "TM3/小样本":
             raise SystemExit("Only TM3 selectors and baselines enabled")
         if mode == "encode":
             return features(j)

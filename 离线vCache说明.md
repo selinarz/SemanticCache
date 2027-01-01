@@ -21,3 +21,5 @@
 单独启动某阶段可以传入 encode、score 或 pointer：
 
     bash offline_vcache_start.sh encode score pointer
+
+当前只运行 TM3 小样本，已暂停大样本并保留历史文件。
